@@ -140,13 +140,28 @@ export function FormNuevaRendicion({ proyectos = [], proyectoFijo, onGuardar, on
   );
 }
 
+function useEstadoRecordado(clave, inicial) {
+  const [valor, setValor] = useState(() => {
+    try {
+      const guardado = sessionStorage.getItem(clave);
+      return guardado != null ? JSON.parse(guardado) : inicial;
+    } catch { return inicial; }
+  });
+  useEffect(() => {
+    try { sessionStorage.setItem(clave, JSON.stringify(valor)); } catch { /* sin almacenamiento */ }
+  }, [clave, valor]);
+  return [valor, setValor];
+}
+
 export default function Rendiciones() {
   const navigate = useNavigate();
-  const [filtros, setFiltros] = useState({ proyecto_id: '' });
-  const [buscar, setBuscar] = useState('');
-  const [filtroPrefijo, setFiltroPrefijo] = useState('');
-  const [filtroTipo, setFiltroTipo] = useState('');
-  const [orden, setOrden] = useState({ campo: 'fecha', dir: 'desc' });
+  // Los filtros se recuerdan mientras la pestaña esté abierta: al entrar a una
+  // rendición y volver, la lista queda como estaba.
+  const [filtros, setFiltros] = useEstadoRecordado('rendiciones.filtros', { proyecto_id: '' });
+  const [buscar, setBuscar] = useEstadoRecordado('rendiciones.buscar', '');
+  const [filtroPrefijo, setFiltroPrefijo] = useEstadoRecordado('rendiciones.prefijo', '');
+  const [filtroTipo, setFiltroTipo] = useEstadoRecordado('rendiciones.tipo', '');
+  const [orden, setOrden] = useEstadoRecordado('rendiciones.orden', { campo: 'fecha', dir: 'desc' });
   const [totales, setTotales] = useState([]);
   const [proyectos, setProyectos] = useState([]);
   const [modal, setModal] = useState(null);
