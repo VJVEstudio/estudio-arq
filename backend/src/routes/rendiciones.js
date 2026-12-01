@@ -10,6 +10,13 @@ const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 
 const router = express.Router();
 router.use(auth.verificar, auth.soloAdmin);
 
+// Total en pesos de una rendición. Las de honorarios (RHDT, RHP…) no tienen
+// comprobantes: su total es lo que se factura a los socios (con IVA si corresponde).
+const TOTAL_ARS = `CASE WHEN r.es_honorarios
+    THEN COALESCE((SELECT SUM(hs.monto_total) FROM rendicion_honorarios_socios hs WHERE hs.rendicion_id = r.id), 0)
+    ELSE COALESCE((SELECT SUM(rc.monto_total) FROM rendicion_comprobantes rc WHERE rc.rendicion_id = r.id AND rc.moneda = 'ARS'), 0)
+  END`;
+
 // GET /api/rendiciones
 router.get('/', async (req, res) => {
   const { proyecto_id, tipo } = req.query;
@@ -19,7 +26,7 @@ router.get('/', async (req, res) => {
   if (tipo)        { params.push(tipo);        condiciones.push(`r.tipo = $${params.length}`); }
   const { rows } = await query(
     `SELECT r.*, p.nombre AS proyecto_nombre, c.nombre_razon_social AS cliente_nombre,
-            COALESCE((SELECT SUM(rc.monto_total) FROM rendicion_comprobantes rc WHERE rc.rendicion_id = r.id AND rc.moneda = 'ARS'), 0) AS total_ars,
+            ${TOTAL_ARS} AS total_ars,
             COALESCE((SELECT SUM(rc.monto_total) FROM rendicion_comprobantes rc WHERE rc.rendicion_id = r.id AND rc.moneda = 'USD'), 0) AS total_usd,
             (SELECT COUNT(*) FROM rendicion_comprobantes rc WHERE rc.rendicion_id = r.id) AS cantidad_comprobantes
      FROM rendiciones r
@@ -55,8 +62,16 @@ router.get('/totales', async (req, res) => {
             COALESCE(SUM(rc.iva), 0)         AS total_iva,
             COALESCE(SUM(rc.iibb), 0)        AS total_iibb,
             COALESCE(SUM(rc.monto_total), 0) AS total
-     FROM rendicion_comprobantes rc
-     WHERE rc.rendicion_id = ANY($1::uuid[])
+     FROM (
+       SELECT rc.moneda, rc.monto_neto, rc.iva, rc.iibb, rc.monto_total
+       FROM rendicion_comprobantes rc
+       WHERE rc.rendicion_id = ANY($1::uuid[])
+       UNION ALL
+       SELECT 'ARS', hs.monto_neto, hs.monto_iva, 0, hs.monto_total
+       FROM rendicion_honorarios_socios hs
+       JOIN rendiciones r ON r.id = hs.rendicion_id AND r.es_honorarios
+       WHERE hs.rendicion_id = ANY($1::uuid[])
+     ) rc
      GROUP BY rc.moneda`,
     [idArray]
   );
@@ -71,7 +86,7 @@ router.get('/exportar/pdf', async (req, res) => {
 
   const { rows: rendiciones } = await query(
     `SELECT r.*, p.nombre AS proyecto_nombre, c.nombre_razon_social AS cliente_nombre,
-            COALESCE((SELECT SUM(rc.monto_total) FROM rendicion_comprobantes rc WHERE rc.rendicion_id = r.id AND rc.moneda = 'ARS'), 0) AS total_ars,
+            ${TOTAL_ARS} AS total_ars,
             COALESCE((SELECT SUM(rc.monto_total) FROM rendicion_comprobantes rc WHERE rc.rendicion_id = r.id AND rc.moneda = 'USD'), 0) AS total_usd,
             (SELECT COUNT(*) FROM rendicion_comprobantes rc WHERE rc.rendicion_id = r.id) AS cantidad_comprobantes
      FROM rendiciones r
@@ -191,7 +206,7 @@ router.get('/exportar/excel', async (req, res) => {
 
   const { rows: rendiciones } = await query(
     `SELECT r.*, p.nombre AS proyecto_nombre, c.nombre_razon_social AS cliente_nombre,
-            COALESCE((SELECT SUM(rc.monto_total) FROM rendicion_comprobantes rc WHERE rc.rendicion_id = r.id AND rc.moneda = 'ARS'), 0) AS total_ars,
+            ${TOTAL_ARS} AS total_ars,
             COALESCE((SELECT SUM(rc.monto_total) FROM rendicion_comprobantes rc WHERE rc.rendicion_id = r.id AND rc.moneda = 'USD'), 0) AS total_usd,
             (SELECT COUNT(*) FROM rendicion_comprobantes rc WHERE rc.rendicion_id = r.id) AS cantidad_comprobantes
      FROM rendiciones r
