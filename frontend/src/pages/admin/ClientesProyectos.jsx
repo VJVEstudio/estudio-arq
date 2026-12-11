@@ -87,7 +87,8 @@ function FormProyecto({ inicial = {}, clienteId, onGuardar, onCancelar, guardand
     fecha_cierre_estimada: inicial.fecha_cierre_estimada || '',
     notas_internas:        inicial.notas_internas       || '',
     superficie:            inicial.superficie != null ? String(Number(inicial.superficie)) : '',
-    horas_por_m2:          inicial.horas_por_m2 != null ? String(Number(inicial.horas_por_m2)) : '',
+    // Viene precargado con 1,75 h/m² y se puede cambiar en cada proyecto
+    horas_por_m2:          inicial.horas_por_m2 != null ? String(Number(inicial.horas_por_m2)) : String(HORAS_POR_M2),
   });
   // Horas de dibujo estimadas: superficie × horas por m² (1,75 si no se carga otro valor)
   const horasEstimadas = Number(form.superficie || 0) * Number(form.horas_por_m2 || HORAS_POR_M2);
