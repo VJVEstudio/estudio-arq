@@ -1,3 +1,4 @@
+import { useNavigate } from 'react-router-dom';
 import { useState } from 'react';
 import { useClientes } from '../../hooks/useClientes';
 import { useProyectos } from '../../hooks/useProyectos';
@@ -136,6 +137,7 @@ function FormProyecto({ inicial = {}, clienteId, onGuardar, onCancelar, guardand
 
 // ── Fila de proyecto dentro del acordeón ──────────────────────────────────────
 function FilaProyecto({ proyecto, onEditar, onCambiarEstado }) {
+  const navigate = useNavigate();
   return (
     <div style={{
       display: 'flex', alignItems: 'center', justifyContent: 'space-between',
@@ -157,6 +159,9 @@ function FilaProyecto({ proyecto, onEditar, onCambiarEstado }) {
       <div style={{ display: 'flex', gap: '16px', alignItems: 'center', fontSize: '13px', color: '#666' }}>
         <span>Inicio: {fmtF(proyecto.fecha_inicio)}</span>
         <span>{Number(proyecto.horas_totales || 0).toFixed(1)}h</span>
+        <Boton variante="secundario" style={{ padding: '4px 10px', fontSize: '12px' }} onClick={() => navigate(`/admin/honorarios/${proyecto.id}`)}>
+          Honorarios
+        </Boton>
         <Boton variante="secundario" style={{ padding: '4px 10px', fontSize: '12px' }} onClick={() => onEditar(proyecto)}>
           Editar
         </Boton>

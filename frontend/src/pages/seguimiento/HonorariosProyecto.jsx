@@ -510,7 +510,7 @@ export default function HonorariosProyecto({ proyecto }) {
             </div>
           </div>
           {abierto(c.id) && (
-            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.6fr) minmax(0, 1fr)', gap: 0 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(600px, 1fr))', gap: 0 }}>
               <div style={{ overflowX: 'auto', borderRight: '1px solid #eee' }}>
                 <table style={{ width: '100%', borderCollapse: 'collapse' }}>
                   <thead><tr>
