@@ -60,6 +60,7 @@ async function consultaResumen(where, params) {
   const { rows } = await query(
     `SELECT d.id AS dibujante_id, d.nombre AS dibujante_nombre, d.tarifa_hora_base AS tarifa_actual,
             p.id AS proyecto_id, p.nombre AS proyecto_nombre,
+            c.id AS cliente_id, c.nombre_razon_social AS cliente_nombre,
             COUNT(h.id) AS registros,
             SUM(h.horas) AS horas_totales,
             SUM(${costoTarifaSQL()}) AS costo_horas,
@@ -69,9 +70,10 @@ async function consultaResumen(where, params) {
      FROM horas_dibujantes h
      JOIN dibujantes d ON d.id = h.dibujante_id
      JOIN proyectos  p ON p.id = h.proyecto_id
+     LEFT JOIN clientes c ON c.id = p.cliente_id
      ${joinLiqSQL()}
      WHERE ${where}
-     GROUP BY d.id, d.nombre, d.tarifa_hora_base, p.id, p.nombre
+     GROUP BY d.id, d.nombre, d.tarifa_hora_base, p.id, p.nombre, c.id, c.nombre_razon_social
      ORDER BY d.nombre, p.nombre`,
     params
   );
@@ -145,9 +147,13 @@ router.get('/exportar/excel', auth.soloAdmin, async (req, res) => {
   const ExcelJS = require('exceljs');
   const { where, params } = armarFiltros(req.query);
   const porProyecto = req.query.agrupar === 'proyecto';
+  const porCliente = req.query.agrupar === 'cliente';
+  const orden = porCliente ? 'c.nombre_razon_social, p.nombre, d.nombre, h.fecha'
+    : porProyecto ? 'p.nombre, d.nombre, h.fecha' : 'd.nombre, h.fecha';
 
   const { rows } = await query(
     `SELECT to_char(h.fecha, 'YYYY-MM-DD') AS fecha, d.nombre AS dibujante, p.nombre AS proyecto,
+            COALESCE(c.nombre_razon_social, 'Sin cliente') AS cliente,
             h.horas, h.descripcion_tarea,
             ${tarifaSQL()} AS tarifa,
             ${costoTarifaSQL()} AS costo_horas,
@@ -157,9 +163,10 @@ router.get('/exportar/excel', auth.soloAdmin, async (req, res) => {
      FROM horas_dibujantes h
      JOIN dibujantes d ON d.id = h.dibujante_id
      JOIN proyectos  p ON p.id = h.proyecto_id
+     LEFT JOIN clientes c ON c.id = p.cliente_id
      ${joinLiqSQL()}
      WHERE ${where}
-     ORDER BY ${porProyecto ? 'p.nombre, d.nombre, h.fecha' : 'd.nombre, h.fecha'}`,
+     ORDER BY ${orden}`,
     params
   );
 
@@ -169,7 +176,8 @@ router.get('/exportar/excel', auth.soloAdmin, async (req, res) => {
   const colProyecto = { header: 'Proyecto', key: 'proyecto', width: 28 };
   ws.columns = [
     { header: 'Fecha', key: 'fecha', width: 12 },
-    ...(porProyecto ? [colProyecto, colDibujante] : [colDibujante, colProyecto]),
+    ...(porCliente ? [{ header: 'Cliente', key: 'cliente', width: 26 }, colProyecto, colDibujante]
+      : porProyecto ? [colProyecto, colDibujante] : [colDibujante, colProyecto]),
     { header: 'Horas', key: 'horas', width: 9 },
     { header: 'Tarifa', key: 'tarifa', width: 14 },
     { header: 'Costo horas', key: 'costo_horas', width: 15 },
@@ -186,6 +194,7 @@ router.get('/exportar/excel', auth.soloAdmin, async (req, res) => {
       fecha: fechaAR(r.fecha),
       dibujante: r.dibujante,
       proyecto: r.proyecto,
+      cliente: r.cliente,
       horas: Number(r.horas),
       tarifa: Number(r.tarifa),
       costo_horas: Number(r.costo_horas),
@@ -202,7 +211,7 @@ router.get('/exportar/excel', auth.soloAdmin, async (req, res) => {
 
   const suma = (k) => rows.reduce((s, r) => s + Number(r[k]), 0);
   const filaTotal = ws.addRow({
-    [porProyecto ? 'proyecto' : 'dibujante']: 'TOTAL',
+    [porCliente ? 'cliente' : porProyecto ? 'proyecto' : 'dibujante']: 'TOTAL',
     horas: suma('horas'),
     costo_horas: suma('costo_horas'),
     monotributo: suma('monotributo'),
@@ -215,7 +224,7 @@ router.get('/exportar/excel', auth.soloAdmin, async (req, res) => {
   ws.addRow({ dibujante: 'Horas liquidadas: tarifa y monotributo de su liquidación. Pendientes: tarifa actual y monotributo mensual actual repartido por horas (estimado).' });
 
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-  res.setHeader('Content-Disposition', `attachment; filename="${porProyecto ? 'horas_por_proyecto' : 'horas_dibujantes'}.xlsx"`);
+  res.setHeader('Content-Disposition', `attachment; filename="${porCliente ? 'horas_por_cliente' : porProyecto ? 'horas_por_proyecto' : 'horas_dibujantes'}.xlsx"`);
   await wb.xlsx.write(res);
   res.end();
 });
@@ -240,18 +249,30 @@ router.get('/exportar/pdf', auth.soloAdmin, async (req, res) => {
     textoSeleccion('proyectos', f.proyectos, 'Todos los proyectos', 'Proyecto', 'Proyectos'),
   ]);
 
-  const porProyecto = req.query.agrupar === 'proyecto';
+  // Agrupado como la vista de la pantalla: por dibujante (default), por proyecto o por cliente.
+  // Cada grupo tiene renglones (items) con: etiqueta, horas, costo de horas, monotributo, total.
+  const modo = ['proyecto', 'cliente'].includes(req.query.agrupar) ? req.query.agrupar : 'dibujante';
+  const porProyecto = modo === 'proyecto';
+  const porCliente = modo === 'cliente';
   const porGrupo = {};
   rows.forEach(r => {
-    const clave = porProyecto ? r.proyecto_id : r.dibujante_id;
+    const clave = porCliente ? (r.cliente_id ?? 'sin') : porProyecto ? r.proyecto_id : r.dibujante_id;
     if (!porGrupo[clave]) {
       porGrupo[clave] = {
-        nombre: porProyecto ? r.proyecto_nombre : r.dibujante_nombre, tarifaActual: Number(r.tarifa_actual),
-        proyectos: [], horasTotal: 0, costoHoras: 0, monotributo: 0, costoTotal: 0, horasPendientes: 0,
+        nombre: porCliente ? (r.cliente_nombre || 'Sin cliente') : porProyecto ? r.proyecto_nombre : r.dibujante_nombre,
+        tarifaActual: Number(r.tarifa_actual),
+        items: {}, horasTotal: 0, costoHoras: 0, monotributo: 0, costoTotal: 0, horasPendientes: 0,
       };
     }
     const g = porGrupo[clave];
-    g.proyectos.push(r);
+    // Por cliente, cada renglón es un proyecto (sumando sus dibujantes)
+    const claveItem = porCliente || !porProyecto ? r.proyecto_id : r.dibujante_id;
+    const it = g.items[claveItem] ||= {
+      etiqueta: porProyecto ? r.dibujante_nombre : r.proyecto_nombre,
+      horas_totales: 0, costo_horas: 0, monotributo: 0, costo_total: 0, horas_pendientes: 0, dibujantes: new Set(),
+    };
+    it.dibujantes.add(r.dibujante_id);
+    ['horas_totales', 'costo_horas', 'monotributo', 'costo_total', 'horas_pendientes'].forEach(k => { it[k] += Number(r[k] || 0); });
     g.horasTotal      += Number(r.horas_totales);
     g.costoHoras      += Number(r.costo_horas);
     g.monotributo     += Number(r.monotributo);
@@ -259,11 +280,12 @@ router.get('/exportar/pdf', auth.soloAdmin, async (req, res) => {
     g.horasPendientes += Number(r.horas_pendientes);
   });
 
+  const alfa = (a, b) => String(a).localeCompare(String(b), 'es');
   const grupos = Object.values(porGrupo);
-  if (porProyecto) {
-    const alfa = (a, b) => String(a).localeCompare(String(b), 'es');
+  grupos.forEach(g => { g.proyectos = Object.values(g.items); });
+  if (modo !== 'dibujante') {
     grupos.sort((a, b) => alfa(a.nombre, b.nombre));
-    grupos.forEach(g => g.proyectos.sort((a, b) => alfa(a.dibujante_nombre, b.dibujante_nombre)));
+    grupos.forEach(g => g.proyectos.sort((a, b) => alfa(a.etiqueta, b.etiqueta)));
   }
   const suma = (k) => grupos.reduce((s, g) => s + g[k], 0);
   const tot = {
@@ -273,7 +295,7 @@ router.get('/exportar/pdf', auth.soloAdmin, async (req, res) => {
   const hayPendientes = grupos.some(g => g.horasPendientes > 0);
 
   res.setHeader('Content-Type', 'application/pdf');
-  res.setHeader('Content-Disposition', `attachment; filename="${porProyecto ? 'horas_por_proyecto' : 'horas_por_dibujante'}.pdf"`);
+  res.setHeader('Content-Disposition', `attachment; filename="horas_por_${modo}.pdf"`);
 
   const doc = new PDFDocument({ margin: 40, size: 'A4' });
   doc.pipe(res);
@@ -310,7 +332,7 @@ router.get('/exportar/pdf', auth.soloAdmin, async (req, res) => {
   });
   const cantDibujantes = new Set(rows.map(r => r.dibujante_id)).size;
   doc.font('Helvetica').fontSize(8.5).fillColor('#666').text(
-    `${porProyecto ? 'Por proyecto · ' : ''}${cantDibujantes} dibujante${cantDibujantes !== 1 ? 's' : ''} · ${tot.proyectos} proyecto${tot.proyectos !== 1 ? 's' : ''}`,
+    `${porCliente ? 'Por cliente · ' : porProyecto ? 'Por proyecto · ' : ''}${cantDibujantes} dibujante${cantDibujantes !== 1 ? 's' : ''} · ${tot.proyectos} proyecto${tot.proyectos !== 1 ? 's' : ''}`,
     40, yT + 46, { width: anchoPagina, align: 'right' }
   );
   doc.y = yT + 66;
@@ -327,7 +349,7 @@ router.get('/exportar/pdf', auth.soloAdmin, async (req, res) => {
     doc.fillColor('#1a1a1a').fontSize(11).font('Helvetica-Bold');
     doc.text(g.nombre, 48, yInicio + 6, { width: 220, continued: false });
     doc.font('Helvetica').fontSize(9).fillColor('#666');
-    if (!porProyecto) doc.text(`Tarifa actual: ${moneyFmt(g.tarifaActual)}/h`, 270, yInicio + 8);
+    if (modo === 'dibujante') doc.text(`Tarifa actual: ${moneyFmt(g.tarifaActual)}/h`, 270, yInicio + 8);
     doc.fontSize(10).fillColor('#1a1a1a');
     doc.text(horasFmt(g.horasTotal), 375, yInicio + 7, { width: 80, align: 'right' });
     doc.fillColor('#b71c1c').font('Helvetica-Bold');
@@ -341,22 +363,24 @@ router.get('/exportar/pdf', auth.soloAdmin, async (req, res) => {
       if (idx % 2 === 0) doc.rect(40, y, anchoPagina, 16).fill('#ffffff');
       doc.fillColor('#666').fontSize(9);
       const marca = Number(p.horas_pendientes) > 0 ? ' *' : '';
-      doc.text(`${porProyecto ? p.dibujante_nombre : p.proyecto_nombre}${marca}`, 48, y + 3, { width: 220 });
+      doc.text(`${p.etiqueta}${marca}`, 48, y + 3, { width: 220 });
       doc.text(horasFmt(p.horas_totales), 262, y + 3, { width: 55 });
       doc.fillColor('#999').font('Helvetica-Oblique');
-      doc.text(`× ${moneyFmt(tarifaEfectiva(p.costo_horas, p.horas_totales))}/h`, 300, y + 3, { width: 72 });
-      if (porProyecto && Number(p.monotributo) > 0) {
-        // Por proyecto, cada dibujante lleva su parte del monotributo en el mismo renglón
+      doc.text(porCliente
+        ? `${p.dibujantes.size} dibujante${p.dibujantes.size !== 1 ? 's' : ''}`
+        : `× ${moneyFmt(tarifaEfectiva(p.costo_horas, p.horas_totales))}/h`, 300, y + 3, { width: 72 });
+      if (modo !== 'dibujante' && Number(p.monotributo) > 0) {
+        // Por proyecto o cliente, cada renglón lleva su parte del monotributo
         doc.fillColor('#0d47a1').fontSize(7.5).text(`+ mono ${moneyFmt(p.monotributo)}`, 372, y + 4, { width: 95, lineBreak: false });
         doc.fontSize(9);
       }
       doc.font('Helvetica').fillColor('#1a1a1a');
-      doc.text(moneyFmt(porProyecto ? p.costo_total : p.costo_horas), 455, y + 3, { width: 95, align: 'right' });
+      doc.text(moneyFmt(modo !== 'dibujante' ? p.costo_total : p.costo_horas), 455, y + 3, { width: 95, align: 'right' });
       y += 16;
     });
 
     // Monotributo: de las liquidaciones, o estimado si hay horas sin liquidar
-    if (!porProyecto && g.monotributo > 0) {
+    if (modo === 'dibujante' && g.monotributo > 0) {
       if (y > 750) { doc.addPage(); y = 40; }
       doc.rect(40, y, anchoPagina, 16).fill('#f0f4ff');
       doc.fillColor('#0d47a1').fontSize(9).font('Helvetica-Oblique');
