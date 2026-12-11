@@ -129,7 +129,7 @@ export default function RendicionCertificados({ rendicion, id }) {
           <p style={{ margin: '4px 0 0', fontSize: 13, color: '#999' }}>{fmtF(rendicion.fecha)}</p>
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
-          <Boton variante="secundario" onClick={() => navigate(`/admin/seguimiento/${d.proyecto_id}?tab=honorarios`)}>Ver honorarios del proyecto</Boton>
+          <Boton variante="secundario" onClick={() => navigate(`/admin/honorarios/${d.proyecto_id}`)}>Ver honorarios del proyecto</Boton>
           <Boton variante="secundario" onClick={pdf}>⬇ Exportar PDF</Boton>
         </div>
       </div>

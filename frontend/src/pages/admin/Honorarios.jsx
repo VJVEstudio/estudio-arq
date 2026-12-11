@@ -65,13 +65,13 @@ export default function Honorarios() {
             <tbody>
               {filas.length === 0 && (
                 <tr><td colSpan={8} style={{ ...td, textAlign: 'center', color: '#999', padding: 28, whiteSpace: 'normal' }}>
-                  Todavía no hay contratos de honorarios. Se cargan desde Seguimiento → el proyecto → pestaña Honorarios.
+                  Todavía no hay contratos de honorarios. Se cargan desde Clientes y Proyectos → el proyecto → Honorarios.
                 </td></tr>
               )}
               {Object.entries(porCliente).map(([cliente, fs]) => [
                 <tr key={cliente}><td colSpan={8} style={{ ...td, background: '#f3f5f9', fontWeight: 600, color: '#1a2744' }}>{cliente}</td></tr>,
                 ...fs.map(f => (
-                  <tr key={f.id} onClick={() => navigate(`/admin/seguimiento/${f.proyecto.proyecto_id}?tab=honorarios`)} style={{ cursor: 'pointer' }} title="Abrir los honorarios del proyecto">
+                  <tr key={f.id} onClick={() => navigate(`/admin/honorarios/${f.proyecto.proyecto_id}`)} style={{ cursor: 'pointer' }} title="Abrir los honorarios del proyecto">
                     <td style={{ ...td, fontWeight: 500 }}>{f.primero ? f.proyecto.proyecto_nombre : ''}</td>
                     <td style={td}>{f.nombre}</td><td style={td}><BadgeContrato estado={f.estado} /></td>
                     <td style={{ ...td, ...der }}>{fmtMon(f.total, f.moneda)}</td><td style={{ ...td, ...der }}>{fmtMon(f.certificado, f.moneda)}</td>

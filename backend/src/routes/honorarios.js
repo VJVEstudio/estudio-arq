@@ -183,7 +183,11 @@ async function cargarContratos(proyectoIds) {
 // GET /api/honorarios?proyecto_id=… → contratos del proyecto
 router.get('/', envolver(async (req, res) => {
   if (!req.query.proyecto_id) return res.status(400).json({ error: 'Falta el proyecto' });
-  res.json({ contratos: await cargarContratos([req.query.proyecto_id]), fases_defecto: FASES_DEFECTO });
+  const { rows: [proyecto] } = await query(
+    `SELECT p.id, p.nombre, c.nombre_razon_social AS cliente_nombre
+     FROM proyectos p LEFT JOIN clientes c ON c.id = p.cliente_id WHERE p.id::text = $1`, [String(req.query.proyecto_id)]);
+  if (!proyecto) return res.status(404).json({ error: 'Proyecto no encontrado' });
+  res.json({ proyecto, contratos: await cargarContratos([req.query.proyecto_id]), fases_defecto: FASES_DEFECTO });
 }));
 
 // GET /api/honorarios/resumen → todos los proyectos con contratos (para el listado general)

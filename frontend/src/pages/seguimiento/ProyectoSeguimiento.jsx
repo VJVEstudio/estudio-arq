@@ -9,7 +9,6 @@ import {
 import { Avatar, AZUL, ComentariosTarea, BotonComentarios, LinkDrive } from './comunes';
 import { AlertaError } from '../../components/ui';
 import RendicionesProyecto from './RendicionesProyecto';
-import HonorariosProyecto from './HonorariosProyecto';
 import { useEsCelular } from '../../lib/useEsCelular';
 
 const plural = (n, s, p) => `${n} ${n === 1 ? s : p}`;
@@ -672,10 +671,7 @@ export default function ProyectoSeguimiento({ base }) {
   useEffect(() => {
     const t = params.get('tarea');
     if (t) { setTab('tareas'); setTareaAbierta(t); setParams({}, { replace: true }); }
-    // ?tab=honorarios (por ejemplo, desde el listado de Honorarios) abre esa pestaña
-    const pestana = params.get('tab');
-    if (pestana && esAdmin) { setTab(pestana); setParams({}, { replace: true }); }
-  }, [params, setParams, esAdmin]);
+  }, [params, setParams]);
   useEffect(() => { get('/seguimiento/usuarios').then(setUsuarios).catch(() => {}); }, []);
   // Se actualiza solo cada 15 s (si la pestaña del navegador está a la vista)
   useEffect(() => {
@@ -716,7 +712,6 @@ export default function ProyectoSeguimiento({ base }) {
     { k: 'equipo', label: 'Equipo' },
     { k: 'historial', label: 'Historial' },
     ...(esAdmin ? [{ k: 'rendiciones', label: rend.cargando ? 'Rendiciones' : `Rendiciones (${rend.lista.length})` }] : []),
-    ...(esAdmin ? [{ k: 'honorarios', label: 'Honorarios' }] : []),
   ];
   const comunes = { datos, yo: usuario, esAdmin, personas, rolDe, onRecargar: cargar, onError: setError, alternarTarea, movil };
 
@@ -787,7 +782,6 @@ export default function ProyectoSeguimiento({ base }) {
       {tab === 'tareas' && <Tareas {...comunes} tareaAbierta={tareaAbierta} setTareaAbierta={setTareaAbierta} />}
       {tab === 'equipo' && <Equipo datos={datos} usuarios={usuarios} onRecargar={cargar} onError={setError} />}
       {tab === 'historial' && <Historial datos={datos} esAdmin={esAdmin} />}
-      {tab === 'honorarios' && esAdmin && <HonorariosProyecto proyecto={datos.proyecto} />}
       {tab === 'rendiciones' && esAdmin && (
         <RendicionesProyecto proyecto={datos.proyecto} rendiciones={rend.lista} cargando={rend.cargando} error={rend.error} onRecargar={cargarRendiciones} />
       )}
