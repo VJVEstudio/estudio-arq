@@ -28,10 +28,16 @@ function asegurarEsquema() {
   if (!esquemaListo) {
     esquemaListo = (async () => {
       const { rows } = await query(
-        `SELECT data_type FROM information_schema.columns
-         WHERE table_schema = 'public' AND table_name = 'proyectos' AND column_name = 'id'`
+        `SELECT table_name, data_type FROM information_schema.columns
+         WHERE table_schema = 'public' AND column_name = 'id'
+           AND table_name IN ('proyectos', 'rendiciones', 'rendicion_honorarios_socios', 'ingresos')`
       );
-      const P = rows[0]?.data_type === 'uuid' ? 'UUID' : 'INTEGER';
+      const tipo = (t) => (rows.find(r => r.table_name === t)?.data_type === 'uuid' ? 'UUID' : 'INTEGER');
+      const P = tipo('proyectos');
+      const R = tipo('rendiciones');
+      const L = tipo('rendicion_honorarios_socios');
+      const I = tipo('ingresos');
+      const hayIngresos = rows.some(r => r.table_name === 'ingresos');
       await query(`
         CREATE EXTENSION IF NOT EXISTS pgcrypto;
         CREATE TABLE IF NOT EXISTS hon_contratos (
@@ -68,6 +74,30 @@ function asegurarEsquema() {
           porcentaje     NUMERIC(7,4) NOT NULL DEFAULT 0,
           PRIMARY KEY (certificado_id, fase_id)
         );
+
+        -- Rendiciones de honorarios armadas desde certificados (cada certificado va en una sola)
+        ALTER TABLE rendiciones ADD COLUMN IF NOT EXISTS moneda_facturacion TEXT;
+        ALTER TABLE rendiciones ADD COLUMN IF NOT EXISTS cotizacion NUMERIC(14,4);
+        CREATE TABLE IF NOT EXISTS hon_rendicion_certificados (
+          rendicion_id   ${R} NOT NULL REFERENCES rendiciones(id) ON DELETE CASCADE,
+          certificado_id UUID NOT NULL UNIQUE REFERENCES hon_certificados(id) ON DELETE RESTRICT,
+          PRIMARY KEY (rendicion_id, certificado_id)
+        );
+        -- Cada renglón del reparto es una factura (o un monto sin factura) de un socio
+        ALTER TABLE rendicion_honorarios_socios ADD COLUMN IF NOT EXISTS numero_factura TEXT;
+        ALTER TABLE rendicion_honorarios_socios ADD COLUMN IF NOT EXISTS fecha_factura DATE;
+        ALTER TABLE rendicion_honorarios_socios ADD COLUMN IF NOT EXISTS sin_factura BOOLEAN NOT NULL DEFAULT FALSE;
+        ALTER TABLE rendicion_honorarios_socios ADD COLUMN IF NOT EXISTS cobro_completo BOOLEAN NOT NULL DEFAULT FALSE;
+        -- Pagos recibidos por cada factura (pueden ser varios); opcionalmente vinculados a un ingreso
+        CREATE TABLE IF NOT EXISTS hon_cobros (
+          id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          linea_id   ${L} NOT NULL REFERENCES rendicion_honorarios_socios(id) ON DELETE CASCADE,
+          ingreso_id ${I}${hayIngresos ? ' REFERENCES ingresos(id) ON DELETE SET NULL' : ''},
+          fecha      DATE NOT NULL DEFAULT CURRENT_DATE,
+          monto      NUMERIC(14,2) NOT NULL,
+          notas      TEXT,
+          created_at TIMESTAMPTZ DEFAULT NOW()
+        );
       `);
     })().catch(err => { esquemaListo = null; throw err; });
   }
@@ -98,6 +128,10 @@ async function cargarContratos(proyectoIds) {
     query(`SELECT *, to_char(fecha, 'YYYY-MM-DD') AS fecha FROM hon_certificados WHERE contrato_id = ANY($1::uuid[]) ORDER BY numero`, [ids]),
     query(`SELECT a.* FROM hon_avances a JOIN hon_certificados c ON c.id = a.certificado_id WHERE c.contrato_id = ANY($1::uuid[])`, [ids]),
   ]);
+  const { rows: enRend } = await query(
+    `SELECT hrc.certificado_id, r.id, r.tipo, r.numero FROM hon_rendicion_certificados hrc
+     JOIN rendiciones r ON r.id = hrc.rendicion_id
+     JOIN hon_certificados c ON c.id = hrc.certificado_id WHERE c.contrato_id = ANY($1::uuid[])`, [ids]);
 
   return contratos.map(c => {
     const total = r2(Number(c.superficie) * Number(c.valor_m2));
@@ -125,6 +159,7 @@ async function cargarContratos(proyectoIds) {
       certAcum = r2(certAcum + montoActual);
       return {
         id: x.id, numero: x.numero, fecha: x.fecha, notas: x.notas, filas,
+        rendicion: (({ id, tipo, numero }) => (id ? { id, tipo, numero } : null))(enRend.find(e => e.certificado_id === x.id) || {}),
         monto: montoActual, monto_anterior: anteriorTotal, monto_acumulado: certAcum,
         avance: total ? certAcum / total * 100 : 0,
       };
@@ -325,6 +360,9 @@ router.delete('/certificados/:id', envolver(async (req, res) => {
      FROM hon_certificados c WHERE c.id=$1`, [req.params.id]);
   if (!cert) return res.status(404).json({ error: 'Certificado no encontrado' });
   if (cert.numero !== cert.ultimo) return res.status(400).json({ error: `Solo se puede borrar el último certificado (N° ${cert.ultimo})` });
+  const { rows: [enR] } = await query(
+    `SELECT r.tipo, r.numero FROM hon_rendicion_certificados h JOIN rendiciones r ON r.id = h.rendicion_id WHERE h.certificado_id = $1`, [cert.id]);
+  if (enR) return res.status(400).json({ error: `El certificado está en la rendición ${enR.tipo}${enR.numero}: quitalo de ahí primero` });
   await query(`DELETE FROM hon_certificados WHERE id=$1`, [req.params.id]);
   res.status(204).send();
 }));
@@ -412,4 +450,310 @@ router.get('/certificados/:id/pdf', envolver(async (req, res) => {
   doc.end();
 }));
 
+// ══ Rendiciones de honorarios desde certificados ══════════════════════════════
+// La rendición toma como base el monto de uno o varios certificados (sin IVA), pasado a
+// la moneda en que se factura. Ese monto se reparte entre los socios (por defecto en
+// partes iguales); a quien es responsable inscripto se le suma el IVA por fuera.
+// Cada renglón es una factura (o un monto sin factura) y puede recibir varios pagos;
+// lo que falta al dar el cobro por completo son las retenciones.
+
+const { obtenerCotizacionOficial } = require('../utils/cotizacion');
+const IVA = 0.21;
+
+// Monto (sin IVA, en la moneda del contrato) de cada certificado
+const MONTO_CERT = `(SELECT COALESCE(SUM(a.porcentaje / 100 * f.porcentaje / 100 * ct.superficie * ct.valor_m2), 0)
+   FROM hon_avances a JOIN hon_fases f ON f.id = a.fase_id WHERE a.certificado_id = hc.id)`;
+
+async function certificadosDeRendicion(db, rendicionId) {
+  const { rows } = await db.query(
+    `SELECT hc.id, hc.numero, to_char(hc.fecha, 'YYYY-MM-DD') AS fecha, ct.id AS contrato_id, ct.nombre AS contrato, ct.moneda,
+            ROUND(${MONTO_CERT}::numeric, 2) AS monto
+     FROM hon_rendicion_certificados hrc
+     JOIN hon_certificados hc ON hc.id = hrc.certificado_id
+     JOIN hon_contratos ct ON ct.id = hc.contrato_id
+     WHERE hrc.rendicion_id = $1 ORDER BY ct.orden, hc.numero`, [rendicionId]);
+  return rows.map(r => ({ ...r, monto: Number(r.monto) }));
+}
+
+// Pasa un monto de la moneda del contrato a la moneda de facturación
+const convertir = (monto, de, a, cotizacion) => {
+  if (de === a) return monto;
+  const c = Number(cotizacion || 0);
+  if (!c) return 0;
+  return de === 'USD' ? monto * c : monto / c;
+};
+
+// Recalcula la base de la rendición y el monto de cada renglón del reparto
+async function recalcular(db, rendicionId) {
+  const { rows: [r] } = await db.query(`SELECT moneda_facturacion, cotizacion FROM rendiciones WHERE id = $1`, [rendicionId]);
+  const certs = await certificadosDeRendicion(db, rendicionId);
+  const moneda = r.moneda_facturacion || 'ARS';
+  const base = r2(certs.reduce((s, c) => s + convertir(c.monto, c.moneda, moneda, r.cotizacion), 0));
+  await db.query(`UPDATE rendiciones SET total_base = $1, porcentaje_honorarios = 100 WHERE id = $2`, [base, rendicionId]);
+  const { rows: lineas } = await db.query(`SELECT id, porcentaje, aplica_iva FROM rendicion_honorarios_socios WHERE rendicion_id = $1 ORDER BY orden`, [rendicionId]);
+  // Los netos se redondean y el último renglón absorbe la diferencia, para que sumen exacto la base
+  let asignado = 0;
+  const sumaPct = lineas.reduce((s, l) => s + Number(l.porcentaje), 0);
+  for (const [i, l] of lineas.entries()) {
+    const ultimo = i === lineas.length - 1 && Math.abs(sumaPct - 100) < 0.001;
+    const neto = ultimo ? r2(base - asignado) : r2(base * Number(l.porcentaje) / 100);
+    asignado = r2(asignado + neto);
+    const iva = l.aplica_iva ? r2(neto * IVA) : 0;
+    await db.query(`UPDATE rendicion_honorarios_socios SET monto_neto = $1, monto_iva = $2, monto_total = $3 WHERE id = $4`, [neto, iva, r2(neto + iva), l.id]);
+  }
+  return base;
+}
+
+// GET /api/honorarios/cotizacion?fecha= → dólar oficial de esa fecha (sugerencia)
+router.get('/cotizacion', envolver(async (req, res) => {
+  const fecha = req.query.fecha || new Date().toISOString().slice(0, 10);
+  let cotizacion = null;
+  try { cotizacion = await obtenerCotizacionOficial(fecha); } catch { /* sin conexión */ }
+  res.json({ fecha, cotizacion });
+}));
+
+// POST /api/honorarios/rendiciones { certificado_ids, fecha, moneda_facturacion, cotizacion }
+router.post('/rendiciones', envolver(async (req, res) => {
+  const ids = Array.isArray(req.body.certificado_ids) ? req.body.certificado_ids : [];
+  if (!ids.length) return res.status(400).json({ error: 'Elegí al menos un certificado' });
+  const moneda = req.body.moneda_facturacion === 'USD' ? 'USD' : 'ARS';
+  const fecha = req.body.fecha || new Date().toISOString().slice(0, 10);
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows: certs } = await client.query(
+      `SELECT hc.id, ct.proyecto_id, ct.moneda, h.rendicion_id
+       FROM hon_certificados hc JOIN hon_contratos ct ON ct.id = hc.contrato_id
+       LEFT JOIN hon_rendicion_certificados h ON h.certificado_id = hc.id
+       WHERE hc.id = ANY($1::uuid[]) FOR UPDATE OF hc`, [ids]);
+    if (certs.length !== ids.length) throw Object.assign(new Error('Algún certificado no existe'), { status: 400 });
+    if (new Set(certs.map(c => String(c.proyecto_id))).size > 1) throw Object.assign(new Error('Los certificados tienen que ser del mismo proyecto'), { status: 400 });
+    if (certs.some(c => c.rendicion_id)) throw Object.assign(new Error('Algún certificado ya está en otra rendición'), { status: 400 });
+    const necesitaCotizacion = certs.some(c => c.moneda !== moneda);
+    const cotizacion = Number(req.body.cotizacion) || null;
+    if (necesitaCotizacion && !cotizacion) throw Object.assign(new Error('Falta la cotización del dólar para pasar el certificado a la moneda de la factura'), { status: 400 });
+    const proyectoId = certs[0].proyecto_id;
+
+    // Tipo RHP con el mismo prefijo que usan las rendiciones del proyecto (por ejemplo T-RHP)
+    const { rows: previas } = await client.query(
+      `SELECT tipo FROM rendiciones WHERE proyecto_id = $1 AND tipo LIKE '%-%' ORDER BY created_at DESC LIMIT 1`, [proyectoId]);
+    const prefijo = previas[0] ? previas[0].tipo.slice(0, previas[0].tipo.lastIndexOf('-') + 1) : '';
+    const tipo = `${prefijo}RHP`;
+    await client.query(`SELECT id FROM rendiciones WHERE proyecto_id = $1 AND tipo = $2 FOR UPDATE`, [proyectoId, tipo]);
+    const { rows: [{ siguiente }] } = await client.query(
+      `SELECT COALESCE(MAX(numero), 0) + 1 AS siguiente FROM rendiciones WHERE proyecto_id = $1 AND tipo = $2`, [proyectoId, tipo]);
+    const { rows: [rend] } = await client.query(
+      `INSERT INTO rendiciones (proyecto_id, tipo, numero, fecha, notas, es_honorarios, porcentaje_honorarios, moneda_facturacion, cotizacion)
+       VALUES ($1, $2, $3, $4, $5, TRUE, 100, $6, $7) RETURNING id, tipo, numero`,
+      [proyectoId, tipo, siguiente, fecha, req.body.notas || null, moneda, cotizacion]);
+    for (const id of ids) {
+      await client.query(`INSERT INTO hon_rendicion_certificados (rendicion_id, certificado_id) VALUES ($1, $2)`, [rend.id, id]);
+    }
+    // Reparto por defecto: partes iguales entre los socios activos. El IVA va solo a quien
+    // es responsable inscripto (hoy Santiago Viale); se puede cambiar en cada renglón.
+    const { rows: socios } = await client.query(`SELECT nombre FROM socios WHERE activo = TRUE ORDER BY id`);
+    const n = socios.length || 1;
+    const parte = Math.floor(10000 / n) / 100;
+    for (const [i, s] of socios.entries()) {
+      const pct = i === n - 1 ? r2(100 - parte * (n - 1)) : parte;
+      await client.query(
+        `INSERT INTO rendicion_honorarios_socios (rendicion_id, nombre, porcentaje, aplica_iva, monto_neto, monto_iva, monto_total, orden)
+         VALUES ($1, $2, $3, $4, 0, 0, 0, $5)`,
+        [rend.id, s.nombre, pct, /santiago/i.test(s.nombre), i + 1]);
+    }
+    await recalcular(client, rend.id);
+    await client.query('COMMIT');
+    res.status(201).json(rend);
+  } catch (err) {
+    await client.query('ROLLBACK');
+    if (err.status) return res.status(err.status).json({ error: err.message });
+    throw err;
+  } finally { client.release(); }
+}));
+
+// GET /api/honorarios/rendiciones/:id → certificados base, moneda, reparto con facturas y cobros
+router.get('/rendiciones/:id', envolver(async (req, res) => {
+  const { rows: [r] } = await query(
+    `SELECT r.id, r.tipo, r.numero, r.proyecto_id, r.moneda_facturacion, r.cotizacion, r.total_base
+     FROM rendiciones r WHERE r.id = $1`, [req.params.id]);
+  if (!r) return res.status(404).json({ error: 'Rendición no encontrada' });
+  const certificados = await certificadosDeRendicion({ query }, r.id);
+  const { rows: lineas } = await query(
+    `SELECT l.*, to_char(l.fecha_factura, 'YYYY-MM-DD') AS fecha_factura FROM rendicion_honorarios_socios l WHERE l.rendicion_id = $1 ORDER BY l.orden`, [r.id]);
+  const { rows: cobros } = lineas.length ? await query(
+    `SELECT c.*, to_char(c.fecha, 'YYYY-MM-DD') AS fecha FROM hon_cobros c WHERE c.linea_id::text = ANY($1::text[]) ORDER BY c.fecha, c.created_at`,
+    [lineas.map(l => String(l.id))]) : { rows: [] };
+  // Certificados del proyecto que todavía no están en ninguna rendición (para sumar)
+  const { rows: disponibles } = await query(
+    `SELECT hc.id, hc.numero, to_char(hc.fecha, 'YYYY-MM-DD') AS fecha, ct.nombre AS contrato, ct.moneda, ROUND(${MONTO_CERT}::numeric, 2) AS monto
+     FROM hon_certificados hc JOIN hon_contratos ct ON ct.id = hc.contrato_id
+     WHERE ct.proyecto_id = $1 AND NOT EXISTS (SELECT 1 FROM hon_rendicion_certificados h WHERE h.certificado_id = hc.id)
+     ORDER BY ct.orden, hc.numero`, [r.proyecto_id]);
+  res.json({
+    ...r, cotizacion: r.cotizacion == null ? null : Number(r.cotizacion), total_base: Number(r.total_base || 0),
+    certificados,
+    disponibles: disponibles.map(d => ({ ...d, monto: Number(d.monto) })),
+    lineas: lineas.map(l => {
+      const cs = cobros.filter(c => String(c.linea_id) === String(l.id)).map(c => ({ ...c, monto: Number(c.monto) }));
+      const cobrado = r2(cs.reduce((s, c) => s + c.monto, 0));
+      const total = Number(l.monto_total);
+      return {
+        id: l.id, nombre: l.nombre, porcentaje: Number(l.porcentaje), aplica_iva: l.aplica_iva,
+        monto_neto: Number(l.monto_neto), monto_iva: Number(l.monto_iva), monto_total: total,
+        numero_factura: l.numero_factura, fecha_factura: l.fecha_factura, sin_factura: l.sin_factura, cobro_completo: l.cobro_completo,
+        cobros: cs, cobrado,
+        // Con el cobro completo, lo que falta son retenciones; si no, es lo que queda por cobrar
+        retenciones: l.cobro_completo ? r2(total - cobrado) : 0,
+        pendiente: l.cobro_completo ? 0 : r2(total - cobrado),
+      };
+    }),
+  });
+}));
+
+// PUT /api/honorarios/rendiciones/:id { moneda_facturacion, cotizacion }
+router.put('/rendiciones/:id', envolver(async (req, res) => {
+  const moneda = req.body.moneda_facturacion === 'USD' ? 'USD' : 'ARS';
+  const cotizacion = Number(req.body.cotizacion) || null;
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(`UPDATE rendiciones SET moneda_facturacion = $1, cotizacion = $2 WHERE id = $3`, [moneda, cotizacion, req.params.id]);
+    const base = await recalcular(client, req.params.id);
+    await client.query('COMMIT');
+    res.json({ total_base: base });
+  } catch (err) { await client.query('ROLLBACK'); throw err; }
+  finally { client.release(); }
+}));
+
+// Sumar o quitar certificados de la rendición
+router.post('/rendiciones/:id/certificados', envolver(async (req, res) => {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows: [ok] } = await client.query(
+      `SELECT 1 FROM hon_certificados hc JOIN hon_contratos ct ON ct.id = hc.contrato_id JOIN rendiciones r ON r.id = $2
+       WHERE hc.id = $1 AND ct.proyecto_id = r.proyecto_id
+         AND NOT EXISTS (SELECT 1 FROM hon_rendicion_certificados h WHERE h.certificado_id = hc.id)`, [req.body.certificado_id, req.params.id]);
+    if (!ok) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Ese certificado no se puede sumar (es de otro proyecto o ya está en una rendición)' }); }
+    await client.query(`INSERT INTO hon_rendicion_certificados (rendicion_id, certificado_id) VALUES ($1, $2)`, [req.params.id, req.body.certificado_id]);
+    await recalcular(client, req.params.id);
+    await client.query('COMMIT');
+    res.status(201).json({ ok: true });
+  } catch (err) { await client.query('ROLLBACK'); throw err; }
+  finally { client.release(); }
+}));
+router.delete('/rendiciones/:id/certificados/:certificadoId', envolver(async (req, res) => {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(`DELETE FROM hon_rendicion_certificados WHERE rendicion_id = $1 AND certificado_id = $2`, [req.params.id, req.params.certificadoId]);
+    await recalcular(client, req.params.id);
+    await client.query('COMMIT');
+    res.status(204).send();
+  } catch (err) { await client.query('ROLLBACK'); throw err; }
+  finally { client.release(); }
+}));
+
+// Renglones del reparto: agregar, cambiar (% / IVA / factura / cobro completo) y quitar
+router.post('/rendiciones/:id/lineas', envolver(async (req, res) => {
+  const nombre = String(req.body.nombre || '').trim();
+  if (!nombre) return res.status(400).json({ error: 'Poné el nombre de quien factura' });
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows: [{ orden }] } = await client.query(`SELECT COALESCE(MAX(orden), 0) + 1 AS orden FROM rendicion_honorarios_socios WHERE rendicion_id = $1`, [req.params.id]);
+    await client.query(
+      `INSERT INTO rendicion_honorarios_socios (rendicion_id, nombre, porcentaje, aplica_iva, monto_neto, monto_iva, monto_total, orden)
+       VALUES ($1, $2, $3, $4, 0, 0, 0, $5)`, [req.params.id, nombre, Number(req.body.porcentaje) || 0, !!req.body.aplica_iva, orden]);
+    await recalcular(client, req.params.id);
+    await client.query('COMMIT');
+    res.status(201).json({ ok: true });
+  } catch (err) { await client.query('ROLLBACK'); throw err; }
+  finally { client.release(); }
+}));
+router.put('/lineas/:id', envolver(async (req, res) => {
+  const { rows: [l] } = await query(`SELECT * FROM rendicion_honorarios_socios WHERE id::text = $1`, [String(req.params.id)]);
+  if (!l) return res.status(404).json({ error: 'Renglón no encontrado' });
+  const v = (k, actual) => (k in req.body ? req.body[k] : actual);
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(
+      `UPDATE rendicion_honorarios_socios SET nombre = $1, porcentaje = $2, aplica_iva = $3, numero_factura = $4,
+         fecha_factura = $5, sin_factura = $6, cobro_completo = $7 WHERE id = $8`,
+      [String(v('nombre', l.nombre)).trim() || l.nombre, Number(v('porcentaje', l.porcentaje)) || 0, !!v('aplica_iva', l.aplica_iva),
+       v('numero_factura', l.numero_factura) || null, v('fecha_factura', l.fecha_factura) || null,
+       !!v('sin_factura', l.sin_factura), !!v('cobro_completo', l.cobro_completo), l.id]);
+    await recalcular(client, l.rendicion_id);
+    await client.query('COMMIT');
+    res.json({ ok: true });
+  } catch (err) { await client.query('ROLLBACK'); throw err; }
+  finally { client.release(); }
+}));
+router.delete('/lineas/:id', envolver(async (req, res) => {
+  const { rows: [l] } = await query(`SELECT rendicion_id FROM rendicion_honorarios_socios WHERE id::text = $1`, [String(req.params.id)]);
+  if (!l) return res.status(404).json({ error: 'Renglón no encontrado' });
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(`DELETE FROM rendicion_honorarios_socios WHERE id::text = $1`, [String(req.params.id)]);
+    await recalcular(client, l.rendicion_id);
+    await client.query('COMMIT');
+    res.status(204).send();
+  } catch (err) { await client.query('ROLLBACK'); throw err; }
+  finally { client.release(); }
+}));
+
+// Cobros de una factura: con un ingreso ya cargado (toma su monto y fecha) o a mano
+router.post('/lineas/:id/cobros', envolver(async (req, res) => {
+  let { monto, fecha } = req.body;
+  const ingresoId = req.body.ingreso_id || null;
+  if (ingresoId) {
+    const { rows: [ing] } = await query(`SELECT monto, to_char(fecha, 'YYYY-MM-DD') AS fecha FROM ingresos WHERE id::text = $1`, [String(ingresoId)]);
+    if (!ing) return res.status(400).json({ error: 'Ingreso no encontrado' });
+    monto = monto || ing.monto; fecha = fecha || ing.fecha;
+  }
+  if (!(Number(monto) > 0)) return res.status(400).json({ error: 'Poné el monto depositado' });
+  await query(`INSERT INTO hon_cobros (linea_id, ingreso_id, fecha, monto, notas) VALUES ($1, $2, $3, $4, $5)`,
+    [req.params.id, ingresoId, fecha || new Date().toISOString().slice(0, 10), Number(monto), req.body.notas || null]);
+  res.status(201).json({ ok: true });
+}));
+router.delete('/cobros/:id', envolver(async (req, res) => {
+  await query(`DELETE FROM hon_cobros WHERE id = $1`, [req.params.id]);
+  res.status(204).send();
+}));
+
+// GET /api/honorarios/ingresos?proyecto_id= → ingresos del proyecto (o de su cliente sin proyecto)
+// que todavía no están vinculados a un cobro de honorarios
+router.get('/ingresos', envolver(async (req, res) => {
+  const { rows: existe } = await query(`SELECT to_regclass('public.ingresos') AS t`);
+  if (!existe[0].t) return res.json([]);
+  const { rows } = await query(
+    `SELECT i.id, to_char(i.fecha, 'YYYY-MM-DD') AS fecha, i.monto, i.moneda, i.descripcion, i.comprobante, p.nombre AS proyecto_nombre
+     FROM ingresos i LEFT JOIN proyectos p ON p.id = i.proyecto_id
+     WHERE (i.proyecto_id::text = $1 OR (i.proyecto_id IS NULL AND i.cliente_id = (SELECT cliente_id FROM proyectos WHERE id::text = $1)))
+       AND NOT EXISTS (SELECT 1 FROM hon_cobros c WHERE c.ingreso_id = i.id)
+     ORDER BY i.fecha DESC LIMIT 100`, [String(req.query.proyecto_id)]);
+  res.json(rows.map(r => ({ ...r, monto: Number(r.monto) })));
+}));
+
+// Resumen de facturación y cobros de las rendiciones de certificados de un proyecto
+router.get('/facturacion', envolver(async (req, res) => {
+  const { rows } = await query(
+    `SELECT r.id, r.tipo, r.numero, to_char(r.fecha, 'YYYY-MM-DD') AS fecha, r.moneda_facturacion AS moneda,
+            (SELECT string_agg(ct.nombre || ' N° ' || hc.numero, ', ' ORDER BY ct.orden, hc.numero)
+               FROM hon_rendicion_certificados h JOIN hon_certificados hc ON hc.id = h.certificado_id
+               JOIN hon_contratos ct ON ct.id = hc.contrato_id WHERE h.rendicion_id = r.id) AS certificados,
+            COALESCE(SUM(l.monto_total), 0) AS facturado,
+            COALESCE(SUM(l.monto_iva), 0) AS iva,
+            COALESCE(SUM((SELECT COALESCE(SUM(c.monto), 0) FROM hon_cobros c WHERE c.linea_id = l.id)), 0) AS cobrado,
+            COALESCE(SUM(CASE WHEN l.cobro_completo THEN l.monto_total - (SELECT COALESCE(SUM(c.monto), 0) FROM hon_cobros c WHERE c.linea_id = l.id) ELSE 0 END), 0) AS retenciones,
+            COALESCE(SUM(CASE WHEN l.cobro_completo THEN 0 ELSE l.monto_total - (SELECT COALESCE(SUM(c.monto), 0) FROM hon_cobros c WHERE c.linea_id = l.id) END), 0) AS pendiente
+     FROM rendiciones r LEFT JOIN rendicion_honorarios_socios l ON l.rendicion_id = r.id
+     WHERE r.proyecto_id::text = $1 AND EXISTS (SELECT 1 FROM hon_rendicion_certificados h WHERE h.rendicion_id = r.id)
+     GROUP BY r.id ORDER BY r.fecha, r.numero`, [String(req.query.proyecto_id)]);
+  res.json(rows.map(r => ({ ...r, facturado: Number(r.facturado), iva: Number(r.iva), cobrado: Number(r.cobrado), retenciones: Number(r.retenciones), pendiente: Number(r.pendiente) })));
+}));
+
 module.exports = router;
+module.exports.certificadosDeRendicion = certificadosDeRendicion;

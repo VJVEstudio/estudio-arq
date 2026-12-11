@@ -332,6 +332,14 @@ router.post('/mover', async (req, res) => {
        FROM rendiciones r JOIN proyectos p ON p.id = r.proyecto_id
        WHERE r.id::text = ANY($1::text[]) ORDER BY r.tipo, r.numero FOR UPDATE OF r`, [ids]);
     if (rends.length !== ids.length) return fallar(404, 'Alguna de las rendiciones no existe');
+    // Las rendiciones armadas desde certificados de honorarios quedan atadas a su proyecto
+    const { rows: [{ t: hayCert }] } = await client.query(`SELECT to_regclass('public.hon_rendicion_certificados') AS t`);
+    if (hayCert) {
+      const { rows: conCert } = await client.query(
+        `SELECT DISTINCT r.tipo || r.numero AS nombre FROM hon_rendicion_certificados h JOIN rendiciones r ON r.id = h.rendicion_id
+         WHERE h.rendicion_id::text = ANY($1::text[])`, [ids]);
+      if (conCert.length) return fallar(400, `${conCert.map(c => c.nombre).join(', ')} se armó con certificados de honorarios de este proyecto: no se puede cambiar de proyecto`);
+    }
     // Rendiciones de honorarios vinculadas: si se mueve una y no la otra, quedarían
     // repartidas entre proyectos distintos. Se pide moverlas juntas o desvincularlas.
     const { rows: vinculos } = await client.query(
@@ -667,6 +675,10 @@ async function dibujarHonorarios(doc, rendicion, { margenIzq, anchoTotal, fmtMon
      WHERE rhb.rendicion_id = $1 ORDER BY r.tipo, r.numero`, [rendicion.id]);
   const { rows: socios } = await query(
     `SELECT * FROM rendicion_honorarios_socios WHERE rendicion_id = $1 ORDER BY orden ASC`, [rendicion.id]);
+  // Rendiciones armadas desde certificados de honorarios (sección Honorarios)
+  const { rows: [{ t: hayCertificados }] } = await query(`SELECT to_regclass('public.hon_rendicion_certificados') AS t`);
+  const certificados = hayCertificados
+    ? await require('./honorarios').certificadosDeRendicion({ query }, rendicion.id) : [];
 
   const altoFila = 20;
   let y = doc.y + 4;
@@ -703,6 +715,8 @@ async function dibujarHonorarios(doc, rendicion, { margenIzq, anchoTotal, fmtMon
     }
     y += 16;
   };
+
+  if (certificados.length) return dibujarDesdeCertificados();
 
   // 1) Rendiciones base
   const totalBase = bases.reduce((s, b) => s + Number(b.total_ars), 0);
@@ -741,6 +755,40 @@ async function dibujarHonorarios(doc, rendicion, { margenIzq, anchoTotal, fmtMon
       socios.map(x => [x.nombre, `${Number(x.porcentaje).toLocaleString('es-AR', { maximumFractionDigits: 2 })}%`,
         fmtMonto(x.monto_neto, 'ARS'), x.aplica_iva ? fmtMonto(x.monto_iva, 'ARS') : '—', fmtMonto(x.monto_total, 'ARS')]),
       ['Total', `${totPct.toLocaleString('es-AR', { maximumFractionDigits: 2 })}%`, fmtMonto(totNeto, 'ARS'), fmtMonto(totIva, 'ARS'), fmtMonto(totTotal, 'ARS')]);
+  }
+
+  // Rendición de certificados de honorarios: certificados base (sin IVA), pase a la moneda
+  // de la factura y reparto entre socios con su factura (el IVA va por fuera)
+  function dibujarDesdeCertificados() {
+    const moneda = rendicion.moneda_facturacion || 'ARS';
+    const cot = Number(rendicion.cotizacion || 0);
+    const enFactura = (c) => (c.moneda === moneda ? c.monto : (cot ? (c.moneda === 'USD' ? c.monto * cot : c.monto / cot) : 0));
+    const sinM2 = (t) => String(t).replace(/²/g, '2');
+    const base = certificados.reduce((s, c) => s + enFactura(c), 0);
+    const hayConversion = certificados.some(c => c.moneda !== moneda);
+    const resto = anchoTotal - 110 - 90 - 150 - (hayConversion ? 150 : 0);
+    tabla('Certificados de honorarios',
+      [{ label: 'Contrato', w: resto }, { label: 'Certificado', w: 110 }, { label: 'Fecha', w: 90, align: 'right' },
+       { label: 'Monto (sin IVA)', w: 150, align: 'right' }, ...(hayConversion ? [{ label: `En ${moneda === 'USD' ? 'dólares' : 'pesos'}`, w: 150, align: 'right' }] : [])],
+      certificados.map(c => [sinM2(c.contrato), `N° ${c.numero}`, fmtFecha(c.fecha), fmtMonto(c.monto, c.moneda), ...(hayConversion ? [fmtMonto(enFactura(c), moneda)] : [])]),
+      hayConversion ? ['', '', '', 'TOTAL', fmtMonto(base, moneda)] : ['', '', 'TOTAL', fmtMonto(base, moneda)]);
+    if (hayConversion) {
+      doc.fillColor('#555').fontSize(9).font('Helvetica')
+        .text(`Cotización del dólar: $ ${cot.toLocaleString('es-AR', { minimumFractionDigits: 2 })}`, margenIzq, y - 10);
+      y += 6;
+    }
+    if (socios.length) {
+      const tot = (k) => socios.reduce((s, x) => s + Number(x[k] || 0), 0);
+      const resto2 = anchoTotal - 70 - 130 - 110 - 140 - 120;
+      tabla('Distribución de honorarios',
+        [{ label: 'Socio / Factura', w: resto2 }, { label: '%', w: 70, align: 'right' }, { label: 'Neto', w: 130, align: 'right' },
+         { label: 'IVA', w: 110, align: 'right' }, { label: 'Total factura', w: 140, align: 'right' }, { label: 'N° factura', w: 120, align: 'right' }],
+        socios.map(x => [x.nombre, `${Number(x.porcentaje).toLocaleString('es-AR', { maximumFractionDigits: 2 })}%`,
+          fmtMonto(x.monto_neto, moneda), x.aplica_iva ? fmtMonto(x.monto_iva, moneda) : '—', fmtMonto(x.monto_total, moneda),
+          x.sin_factura ? 'Sin factura' : (x.numero_factura || '—')]),
+        ['Total', `${tot('porcentaje').toLocaleString('es-AR', { maximumFractionDigits: 2 })}%`, fmtMonto(tot('monto_neto'), moneda),
+          fmtMonto(tot('monto_iva'), moneda), fmtMonto(tot('monto_total'), moneda), '']);
+    }
   }
 }
 

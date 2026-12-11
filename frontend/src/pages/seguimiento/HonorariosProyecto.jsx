@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { get, post, put, del, descargarGet } from '../../lib/api';
 import { Modal, AlertaError, Boton, Campo, Input, Select } from '../../components/ui';
 import { AZUL } from './comunes';
@@ -230,6 +231,105 @@ function ModalCertificado({ proyecto, contrato, certificado, onCerrar, onGuardad
   );
 }
 
+// ── Crear una rendición de honorarios con los certificados elegidos ───────────
+function ModalCrearRendicion({ proyecto, certificados, onCerrar }) {
+  const navigate = useNavigate();
+  const [fecha, setFecha] = useState(hoy());
+  const [moneda, setMoneda] = useState('ARS');
+  const [cotizacion, setCotizacion] = useState('');
+  const [guardando, setGuardando] = useState(false);
+  const [error, setError] = useState('');
+  const necesitaCot = certificados.some(c => c.moneda !== moneda);
+  useEffect(() => {
+    if (!necesitaCot) return;
+    get(`/honorarios/cotizacion?fecha=${fecha}`).then(r => { if (r.cotizacion) setCotizacion(String(r.cotizacion)); }).catch(() => {});
+  }, [fecha, necesitaCot]);
+  const enFactura = (c) => (c.moneda === moneda ? c.monto : (Number(cotizacion) ? (c.moneda === 'USD' ? c.monto * Number(cotizacion) : c.monto / Number(cotizacion)) : 0));
+  const total = certificados.reduce((s, c) => s + enFactura(c), 0);
+  const crear = async () => {
+    setGuardando(true); setError('');
+    try {
+      const r = await post('/honorarios/rendiciones', { certificado_ids: certificados.map(c => c.id), fecha, moneda_facturacion: moneda, cotizacion: Number(cotizacion) || null });
+      navigate(`/admin/rendiciones/${r.id}`);
+    } catch (err) { setError(err.message); setGuardando(false); }
+  };
+  return (
+    <Modal titulo="Crear rendición de honorarios" onCerrar={onCerrar} ancho={620}>
+      <AlertaError mensaje={error} onCerrar={() => setError('')} />
+      <p style={{ margin: '0 0 10px', fontSize: 13, color: '#444' }}>Cliente: <strong>{proyecto.cliente_nombre || '—'}</strong> · Obra: <strong>{proyecto.nombre}</strong></p>
+      <table style={{ width: '100%', borderCollapse: 'collapse', marginBottom: 12 }}>
+        <thead><tr><th style={th}>Certificado</th><th style={{ ...th, ...der }}>Monto (sin IVA)</th>{necesitaCot && <th style={{ ...th, ...der }}>En {moneda === 'USD' ? 'dólares' : 'pesos'}</th>}</tr></thead>
+        <tbody>
+          {certificados.map(c => (
+            <tr key={c.id}><td style={td}>{c.contrato} — N° {c.numero}</td><td style={{ ...td, ...der }}>{fmtMon(c.monto, c.moneda)}</td>{necesitaCot && <td style={{ ...td, ...der }}>{fmtMon(enFactura(c), moneda)}</td>}</tr>
+          ))}
+          <tr style={{ fontWeight: 700, background: '#f7f8fa' }}><td style={td}>Total a repartir</td>{necesitaCot && <td style={td} />}<td style={{ ...td, ...der }}>{fmtMon(total, moneda)}</td></tr>
+        </tbody>
+      </table>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 12 }}>
+        <Campo label="Fecha"><Input type="date" value={fecha} onChange={e => setFecha(e.target.value)} /></Campo>
+        <Campo label="Se factura en">
+          <Select value={moneda} onChange={e => setMoneda(e.target.value)}><option value="ARS">Pesos</option><option value="USD">Dólares</option></Select>
+        </Campo>
+        {necesitaCot && <Campo label="Dólar a $ (oficial sugerido)"><Input type="number" min="0" step="0.01" value={cotizacion} onChange={e => setCotizacion(e.target.value)} /></Campo>}
+      </div>
+      <p style={{ margin: '0 0 14px', fontSize: 12, color: '#666' }}>
+        Se reparte en partes iguales entre los socios (lo podés cambiar después). A Santiago Viale se le suma el IVA por fuera.
+      </p>
+      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+        <Boton variante="secundario" onClick={onCerrar}>Cancelar</Boton>
+        <Boton onClick={crear} disabled={guardando || (necesitaCot && !(Number(cotizacion) > 0))}>{guardando ? 'Creando…' : 'Crear rendición'}</Boton>
+      </div>
+    </Modal>
+  );
+}
+
+// ── Facturación y cobros de las rendiciones armadas con certificados ──────────
+function Facturacion({ proyectoId, version }) {
+  const navigate = useNavigate();
+  const [lista, setLista] = useState([]);
+  useEffect(() => { get(`/honorarios/facturacion?proyecto_id=${proyectoId}`).then(setLista).catch(() => {}); }, [proyectoId, version]);
+  if (!lista.length) return null;
+  const monedas = [...new Set(lista.map(r => r.moneda || 'ARS'))];
+  const sum = (k, mo) => lista.filter(r => (r.moneda || 'ARS') === mo).reduce((s, r) => s + r[k], 0);
+  return (
+    <div style={caja}>
+      <div style={{ padding: '10px 12px' }}><strong style={{ fontSize: 14 }}>Rendiciones, facturación y cobros</strong></div>
+      <div style={{ overflowX: 'auto' }}>
+        <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+          <thead><tr>
+            <th style={th}>Rendición</th><th style={th}>Fecha</th><th style={th}>Certificados</th>
+            <th style={{ ...th, ...der }}>Facturado</th><th style={{ ...th, ...der }}>(IVA)</th><th style={{ ...th, ...der }}>Cobrado</th>
+            <th style={{ ...th, ...der }}>Retenciones</th><th style={{ ...th, ...der }}>Falta cobrar</th>
+          </tr></thead>
+          <tbody>
+            {lista.map(r => {
+              const mo = r.moneda || 'ARS';
+              return (
+                <tr key={r.id} onClick={() => navigate(`/admin/rendiciones/${r.id}`)} style={{ cursor: 'pointer' }} title="Abrir la rendición">
+                  <td style={{ ...td, fontWeight: 600, color: AZUL }}>{r.tipo}{r.numero}</td><td style={td}>{fmtF(r.fecha)}</td>
+                  <td style={{ ...td, whiteSpace: 'normal', color: '#555' }}>{r.certificados}</td>
+                  <td style={{ ...td, ...der }}>{fmtMon(r.facturado, mo)}</td><td style={{ ...td, ...der, color: '#888' }}>{r.iva ? fmtMon(r.iva, mo) : '—'}</td>
+                  <td style={{ ...td, ...der }}>{fmtMon(r.cobrado, mo)}</td><td style={{ ...td, ...der, color: '#8a6d00' }}>{r.retenciones ? fmtMon(r.retenciones, mo) : '—'}</td>
+                  <td style={{ ...td, ...der, fontWeight: 600, color: r.pendiente > 0.005 ? '#b71c1c' : '#1b5e20' }}>{r.pendiente > 0.005 ? fmtMon(r.pendiente, mo) : '✓'}</td>
+                </tr>
+              );
+            })}
+            {lista.length > 1 && monedas.map(mo => (
+              <tr key={mo} style={{ background: '#f7f8fa', fontWeight: 600 }}>
+                <td style={td} colSpan={3}>Total{monedas.length > 1 ? ` en ${mo === 'USD' ? 'dólares' : 'pesos'}` : ''}</td>
+                <td style={{ ...td, ...der }}>{fmtMon(sum('facturado', mo), mo)}</td><td style={{ ...td, ...der, color: '#888' }}>{fmtMon(sum('iva', mo), mo)}</td>
+                <td style={{ ...td, ...der }}>{fmtMon(sum('cobrado', mo), mo)}</td><td style={{ ...td, ...der }}>{fmtMon(sum('retenciones', mo), mo)}</td>
+                <td style={{ ...td, ...der }}>{fmtMon(sum('pendiente', mo), mo)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
 // ── Planilla de certificados: % actual de cada fase en cada certificado ───────
 // (como la "Carga de certificados" de la planilla del estudio)
 function PlanillaCertificados({ contrato, onAbrir }) {
@@ -285,6 +385,9 @@ function PlanillaCertificados({ contrato, onAbrir }) {
 
 // ── Pestaña ────────────────────────────────────────────────────────────────────
 export default function HonorariosProyecto({ proyecto }) {
+  const navigate = useNavigate();
+  const [elegidos, setElegidos] = useState(new Set()); // certificados para una rendición nueva
+  const [version, setVersion] = useState(0);
   const [datos, setDatos] = useState({ contratos: [], fases_defecto: [] });
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState('');
@@ -293,7 +396,7 @@ export default function HonorariosProyecto({ proyecto }) {
   const [planillas, setPlanillas] = useState({}); // contratos con la planilla de certificados a la vista
 
   const cargar = useCallback(async () => {
-    try { setDatos(await get(`/honorarios?proyecto_id=${proyecto.id}`)); }
+    try { setDatos(await get(`/honorarios?proyecto_id=${proyecto.id}`)); setVersion(v => v + 1); }
     catch (err) { setError(err.message); }
     finally { setCargando(false); }
   }, [proyecto.id]);
@@ -367,6 +470,23 @@ export default function HonorariosProyecto({ proyecto }) {
         )}
       </div>
 
+      <Facturacion proyectoId={proyecto.id} version={version} />
+
+      {elegidos.size > 0 && (() => {
+        const certs = contratos.flatMap(c => c.certificados.filter(x => elegidos.has(x.id)).map(x => ({ ...x, contrato: c.nombre, moneda: c.moneda })));
+        const monedasSel = [...new Set(certs.map(x => x.moneda))];
+        return (
+          <div style={{ position: 'sticky', top: 8, zIndex: 5, display: 'flex', alignItems: 'center', gap: 12, background: AZUL, color: '#fff', borderRadius: 10, padding: '8px 12px', fontSize: 13 }}>
+            <span>{certs.length} certificado{certs.length > 1 ? 's' : ''} elegido{certs.length > 1 ? 's' : ''}: {certs.map(x => `${x.contrato} N° ${x.numero}`).join(', ')}</span>
+            {monedasSel.length === 1 && <strong>{fmtMon(certs.reduce((s, x) => s + x.monto, 0), monedasSel[0])}</strong>}
+            <span style={{ marginLeft: 'auto', display: 'flex', gap: 8 }}>
+              <Boton variante="secundario" style={{ padding: '4px 10px', fontSize: 12, color: '#fff', borderColor: '#ffffff66' }} onClick={() => setElegidos(new Set())}>Cancelar</Boton>
+              <Boton variante="secundario" style={{ padding: '4px 12px', fontSize: 12, background: '#fff', color: AZUL }} onClick={() => setModal({ tipo: 'rendicion', certificados: certs })}>Crear rendición</Boton>
+            </span>
+          </div>
+        );
+      })()}
+
       {/* Cada contrato: fases y certificados */}
       {contratos.map(c => (
         <div key={c.id} style={caja}>
@@ -411,20 +531,31 @@ export default function HonorariosProyecto({ proyecto }) {
               <div style={{ overflowX: 'auto' }}>
                 <table style={{ width: '100%', borderCollapse: 'collapse' }}>
                   <thead><tr>
-                    <th style={th}>N°</th><th style={th}>Fecha</th><th style={{ ...th, ...der }}>Monto</th><th style={{ ...th, ...der }}>Acumulado</th><th style={th} />
+                    <th style={{ ...th, width: 24 }} title="Elegí certificados para armar una rendición" /><th style={th}>N°</th><th style={th}>Fecha</th><th style={{ ...th, ...der }}>Monto</th><th style={{ ...th, ...der }}>Acumulado</th><th style={th}>Rendición</th><th style={th} />
                   </tr></thead>
                   <tbody>
                     {c.certificados.length === 0 && (
-                      <tr><td colSpan={5} style={{ ...td, color: '#999', textAlign: 'center', padding: 16 }}>Sin certificados</td></tr>
+                      <tr><td colSpan={7} style={{ ...td, color: '#999', textAlign: 'center', padding: 16 }}>Sin certificados</td></tr>
                     )}
                     {[...c.certificados].reverse().map((x, i) => (
-                      <tr key={x.id} onClick={() => setModal({ tipo: 'cert', contrato: c, certificado: x })} style={{ cursor: 'pointer' }} title="Ver o corregir">
+                      <tr key={x.id} onClick={() => setModal({ tipo: 'cert', contrato: c, certificado: x })} style={{ cursor: 'pointer', background: elegidos.has(x.id) ? '#eef2ff' : undefined }} title="Ver o corregir">
+                        <td style={td} onClick={e => e.stopPropagation()}>
+                          {!x.rendicion && (
+                            <input type="checkbox" title="Elegir para una rendición" checked={elegidos.has(x.id)}
+                              onChange={() => setElegidos(s => { const n = new Set(s); if (n.has(x.id)) n.delete(x.id); else n.add(x.id); return n; })} />
+                          )}
+                        </td>
                         <td style={{ ...td, fontWeight: 600 }}>N° {x.numero}</td><td style={td}>{fmtF(x.fecha)}</td>
                         <td style={{ ...td, ...der, fontWeight: 500 }}>{fmtMon(x.monto, c.moneda)}</td>
                         <td style={{ ...td, ...der, color: '#666' }}>{fmtMon(x.monto_acumulado, c.moneda)}</td>
+                        <td style={td} onClick={e => e.stopPropagation()}>
+                          {x.rendicion
+                            ? <button type="button" onClick={() => navigate(`/admin/rendiciones/${x.rendicion.id}`)} style={{ border: 'none', background: '#e3f2fd', color: '#0d47a1', borderRadius: 10, padding: '1px 8px', fontSize: 12, cursor: 'pointer' }}>{x.rendicion.tipo}{x.rendicion.numero}</button>
+                            : <span style={{ color: '#bbb', fontSize: 12 }}>—</span>}
+                        </td>
                         <td style={{ ...td, ...der }} onClick={e => e.stopPropagation()}>
                           <button type="button" onClick={() => pdf(c, x)} style={{ border: 'none', background: 'none', color: AZUL, cursor: 'pointer', fontSize: 12 }}>⬇ PDF</button>
-                          {i === 0 && <button type="button" onClick={() => borrarCert(c, x)} title="Borrar (solo el último)" style={{ border: 'none', background: 'none', color: '#b71c1c', cursor: 'pointer', fontSize: 12 }}>✕</button>}
+                          {i === 0 && !x.rendicion && <button type="button" onClick={() => borrarCert(c, x)} title="Borrar (solo el último)" style={{ border: 'none', background: 'none', color: '#b71c1c', cursor: 'pointer', fontSize: 12 }}>✕</button>}
                         </td>
                       </tr>
                     ))}
@@ -444,6 +575,9 @@ export default function HonorariosProyecto({ proyecto }) {
 
       {modal?.tipo === 'contrato' && (
         <ModalContrato proyecto={proyecto} contrato={modal.contrato} fasesDefecto={datos.fases_defecto} onCerrar={() => setModal(null)} onGuardado={cerrarYRecargar} />
+      )}
+      {modal?.tipo === 'rendicion' && (
+        <ModalCrearRendicion proyecto={proyecto} certificados={modal.certificados} onCerrar={() => setModal(null)} />
       )}
       {modal?.tipo === 'cert' && (
         <ModalCertificado proyecto={proyecto} contrato={modal.contrato} certificado={modal.certificado} onCerrar={() => setModal(null)} onGuardado={cerrarYRecargar} />
