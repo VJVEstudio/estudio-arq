@@ -1,11 +1,11 @@
-import { useState, useEffect, useCallback } from 'react';
-import { get, post, getAccessToken } from '../../lib/api';
+import { useState, useEffect, useCallback, useRef } from 'react';
+import { get, post, getAccessToken, descargarPost } from '../../lib/api';
 import LiquidacionesDibujantes from './LiquidacionesDibujantes';
 import SelectorProyectos from '../../components/SelectorProyectos';
 import SelectorDibujantes from '../../components/SelectorDibujantes';
 import {
   EncabezadoSeccion, Tabla, Fila, Celda,
-  Select, Input, AlertaError, Boton, Modal, Campo,
+  Select, Input, AlertaError, Boton, Modal, Campo, compararValores,
 } from '../../components/ui';
 
 const BASE = import.meta.env.VITE_API_URL || 'http://localhost:4000/api';
@@ -19,6 +19,18 @@ const fmtF = (f) => {
   return d.toLocaleDateString('es-AR');
 };
 const AZUL = '#1a2744';
+
+// Columnas ordenables de la vista Detalle (el PDF usa el mismo orden que la pantalla)
+const ORDEN_DETALLE = [
+  { campo: 'fecha', tipo: 'fecha' },
+  { campo: 'dibujante_nombre', tipo: 'texto' },
+  { campo: 'proyecto_nombre', tipo: 'texto' },
+  { campo: 'horas', tipo: 'numero' },
+  { campo: 'tarifa_aplicada', tipo: 'numero' },
+  { campo: 'costo_total', tipo: 'numero' },
+  { campo: 'liquidada', tipo: 'texto', valor: (f) => f.liquidada ? 'Liquidada' : 'Pendiente' },
+  { campo: 'descripcion_tarea', tipo: 'texto' },
+];
 
 const MESES = [
   'Enero','Febrero','Marzo','Abril','Mayo','Junio',
@@ -491,13 +503,108 @@ export default function Horas() {
     setModoFecha('rango');
   };
 
+  // Orden de la vista Detalle: lo maneja esta pantalla para que el PDF salga igual
+  const [ordenDetalle, setOrdenDetalle] = useState(null);
+  const ordenarDetalle = (campo) => setOrdenDetalle(o => {
+    const def = ORDEN_DETALLE.find(d => d.campo === campo);
+    return o?.campo === campo
+      ? { campo, dir: o.dir === 'asc' ? 'desc' : 'asc' }
+      : { campo, dir: (def?.tipo || 'texto') === 'texto' ? 'asc' : 'desc' };
+  });
+  const horasOrdenadas = (() => {
+    const def = ordenDetalle && ORDEN_DETALLE.find(d => d.campo === ordenDetalle.campo);
+    if (!def) return horas;
+    const valor = def.valor || ((f) => f[def.campo]);
+    return [...horas].sort((a, b) => compararValores(valor(a), valor(b), def.tipo, ordenDetalle.dir));
+  })();
+  // Las liquidaciones que se ven en la pestaña Liquidaciones (con su filtro de alertas)
+  const liquidacionesVisibles = useRef([]);
+
+  // Texto de los filtros elegidos, para el encabezado de los PDF armados desde la pantalla
+  const lineasFiltro = () => {
+    const nombres = (sel, lista, todos, uno, varios) => {
+      if (!sel.size) return todos;
+      const n = lista.filter(x => sel.has(x.id) || sel.has(String(x.id))).map(x => x.nombre);
+      return `${n.length === 1 ? uno : varios}: ${n.join(', ')}`;
+    };
+    const { desde, hasta } = filtrosEfectivos;
+    const periodo = desde && hasta ? `Del ${fmtF(desde)} al ${fmtF(hasta)}`
+      : desde ? `Desde el ${fmtF(desde)}` : hasta ? `Hasta el ${fmtF(hasta)}` : 'Todas las fechas';
+    return [
+      periodo,
+      nombres(dibujantesSel, dibujantes, 'Todos los dibujantes', 'Dibujante', 'Dibujantes'),
+      nombres(proyectosSel, proyectos, 'Todos los proyectos', 'Proyecto', 'Proyectos'),
+    ];
+  };
+  const horasTxt = (n) => `${Number(n || 0).toLocaleString('es-AR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} h`;
+
+  // PDF de las vistas con tabla (Detalle, Liquidar, Liquidaciones): se arma con lo que hay en pantalla
+  const pdfDeTabla = async () => {
+    let spec;
+    if (vista === 'detalle') {
+      spec = {
+        titulo: 'Horas trabajadas — Detalle', archivo: 'horas_detalle', apaisado: true, lineas: lineasFiltro(),
+        columnas: [
+          { titulo: 'Fecha', ancho: 7 }, { titulo: 'Dibujante', ancho: 12 }, { titulo: 'Proyecto', ancho: 16 },
+          { titulo: 'Horas', ancho: 6, alinear: 'derecha' }, { titulo: 'Tarifa', ancho: 10, alinear: 'derecha' },
+          { titulo: 'Costo', ancho: 12, alinear: 'derecha' }, { titulo: 'Estado', ancho: 8 }, { titulo: 'Descripción', ancho: 29 },
+        ],
+        filas: horasOrdenadas.map(h => [
+          fmtF(h.fecha), h.dibujante_nombre, h.proyecto_nombre, horasTxt(h.horas), `${fmt(h.tarifa_aplicada)}/h`,
+          Number(h.monotributo) > 0 ? `${fmt(h.costo_total)}\nincl. mono ${fmt(h.monotributo)}` : fmt(h.costo_total),
+          h.liquidada ? 'Liquidada' : 'Pendiente', h.descripcion_tarea || '—',
+        ]),
+        total: [`Total (${horas.length})`, '', '', horasTxt(totDetalle.horas), '', fmt(totDetalle.costo), '', ''],
+      };
+    } else if (vista === 'liquidar') {
+      const totalH = pendientes.reduce((a, p) => a + Number(p.horas_totales), 0);
+      const totalM = pendientes.reduce((a, p) => a + Number(p.monto_total), 0);
+      const totalMono = pendientes.reduce((a, p) => a + Number(p.monotributo || 0), 0);
+      spec = {
+        titulo: 'Horas pendientes de liquidación', archivo: 'horas_pendientes', lineas: lineasFiltro().filter((_, i) => i !== 2),
+        columnas: [
+          { titulo: 'Dibujante', ancho: 22 }, { titulo: 'Período', ancho: 16 }, { titulo: 'Horas', ancho: 10, alinear: 'derecha' },
+          { titulo: 'Horas × tarifa', ancho: 16, alinear: 'derecha' }, { titulo: 'Monotributo', ancho: 14, alinear: 'derecha' },
+          { titulo: 'Total', ancho: 16, alinear: 'derecha' },
+        ],
+        filas: pendientes.map(p => [
+          p.dibujante_nombre, `${MESES[Number(p.numero_mes) - 1]} ${p.anio}`, horasTxt(p.horas_totales),
+          fmt(p.monto_total), Number(p.monotributo) > 0 ? fmt(p.monotributo) : '—', fmt(Number(p.monto_total) + Number(p.monotributo || 0)),
+        ]),
+        total: ['Total a liquidar', '', horasTxt(totalH), fmt(totalM), fmt(totalMono), fmt(totalM + totalMono)],
+      };
+    } else {
+      const lista = liquidacionesVisibles.current || [];
+      const tot = (k) => lista.reduce((a, l) => a + Number(l[k] || 0), 0);
+      spec = {
+        titulo: 'Liquidaciones de dibujantes', archivo: 'liquidaciones', apaisado: true, lineas: lineasFiltro().filter((_, i) => i !== 2),
+        columnas: [
+          { titulo: 'Período', ancho: 11 }, { titulo: 'Dibujante', ancho: 15 }, { titulo: 'Horas', ancho: 7, alinear: 'derecha' },
+          { titulo: 'Tarifa', ancho: 11, alinear: 'derecha' }, { titulo: 'Monotributo', ancho: 11, alinear: 'derecha' },
+          { titulo: 'Total', ancho: 12, alinear: 'derecha' }, { titulo: 'Liquidada', ancho: 9 }, { titulo: 'Transferencia', ancho: 24 },
+        ],
+        filas: lista.map(l => [
+          `${MESES[l.mes - 1]} ${l.anio}`, l.dibujante, horasTxt(l.horas_totales), `${fmt(l.tarifa)}/h`,
+          l.monotributo ? fmt(l.monotributo) : '—', fmt(l.monto_total), fmtF(l.fecha_liquidacion),
+          l.pago
+            ? `${fmt(l.pago.importe)} · ${fmtF(l.pago.fecha)} · ${Math.round(l.pago.importe * 100) === Math.round(l.monto_total * 100) ? 'coincide' : `dif. ${fmt(l.monto_total - l.pago.importe)}`}`
+            : 'sin vincular',
+        ]),
+        total: [`Total (${lista.length})`, '', horasTxt(tot('horas_totales')), '', fmt(tot('monotributo')), fmt(tot('monto_total')), '', ''],
+      };
+    }
+    try { await descargarPost('/horas/exportar/tabla', spec, `${spec.archivo}.pdf`); }
+    catch (err) { setError(err.message); }
+  };
+
   const exportar = (formato) => {
+    if (formato === 'pdf' && ['detalle', 'liquidar', 'liquidaciones'].includes(vista)) return pdfDeTabla();
     const params = new URLSearchParams();
     Object.entries(filtrosEfectivos).forEach(([k, v]) => { if (v) params.set(k, v); });
     // En las vistas "Por proyecto" y "Por cliente" se exporta agrupado igual
     if (vista === 'proyecto' || vista === 'cliente') params.set('agrupar', vista);
     // El PDF sale igual a la pantalla: qué grupos están abiertos y, en Por cliente,
-    // qué proyectos muestran sus dibujantes. En Detalle, la lista de registros.
+    // qué proyectos muestran sus dibujantes.
     if (['resumen', 'proyecto', 'cliente'].includes(vista)) {
       const modo = vista === 'resumen' ? 'dibujante' : vista;
       const claves = [...new Set(resumen.map(r => claveGrupo(r, modo)))];
@@ -507,7 +614,6 @@ export default function Horas() {
         params.set('proy', proy.filter(proyAbierto).join(','));
       }
     }
-    if (vista === 'detalle') params.set('vista', 'detalle');
     const token = getAccessToken();
     if (token) params.set('token', token);
     window.open(`${BASE}/horas/exportar/${formato}?${params}`, '_blank');
@@ -589,7 +695,7 @@ export default function Horas() {
 
       {error && <AlertaError mensaje={error} />}
 
-      {vista === 'liquidaciones' ? <LiquidacionesDibujantes filtros={filtrosEfectivos} />
+      {vista === 'liquidaciones' ? <LiquidacionesDibujantes filtros={filtrosEfectivos} refVisibles={liquidacionesVisibles} />
       : cargando ? <p style={{ color: '#666', fontSize: '14px' }}>Cargando…</p>
       : vista === 'resumen' ? <TablaResumen resumen={resumen} abierto={grupoAbierto} alternar={alternarGrupo} />
       : vista === 'proyecto' || vista === 'cliente' ? (
@@ -610,17 +716,10 @@ export default function Horas() {
         <div style={{ background: '#fff', border: '1px solid #e0e0e0', borderRadius: '12px', overflow: 'hidden' }}>
           <Tabla
             columnas={['Fecha', 'Dibujante', 'Proyecto', 'Horas', 'Tarifa', 'Costo', 'Estado', 'Descripción']}
-            ordenable={[
-              { campo: 'fecha', tipo: 'fecha' },
-              { campo: 'dibujante_nombre', tipo: 'texto' },
-              { campo: 'proyecto_nombre', tipo: 'texto' },
-              { campo: 'horas', tipo: 'numero' },
-              { campo: 'tarifa_aplicada', tipo: 'numero' },
-              { campo: 'costo_total', tipo: 'numero' },
-              { campo: 'liquidada', tipo: 'texto', valor: (f) => f.liquidada ? 'Liquidada' : 'Pendiente' },
-              { campo: 'descripcion', tipo: 'texto' },
-            ]}
-            datos={horas}
+            ordenable={ORDEN_DETALLE}
+            orden={ordenDetalle}
+            onOrdenar={ordenarDetalle}
+            datos={horasOrdenadas}
             vacio="No hay registros de horas para los filtros seleccionados."
             renderFila={(h) => (
               <Fila key={h.id}>
