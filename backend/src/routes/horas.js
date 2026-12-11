@@ -238,11 +238,94 @@ async function textoSeleccion(tabla, ids, todos, singular, plural) {
   return `${titulo}: ${nombres.join(', ')}`;
 }
 
+// PDF de la vista Detalle: cada carga de horas, en el mismo orden que la pantalla
+async function pdfDetalle(req, res, f) {
+  const PDFDocument = require('pdfkit');
+  const { rows } = await query(
+    `SELECT to_char(h.fecha, 'YYYY-MM-DD') AS fecha, d.nombre AS dibujante, p.nombre AS proyecto,
+            h.horas, h.descripcion_tarea,
+            ${tarifaSQL()} AS tarifa, ${monotributoSQL()} AS monotributo,
+            ${costoSQL()} AS costo_total, ${liquidadaSQL()} AS liquidada
+     FROM horas_dibujantes h
+     JOIN dibujantes d ON d.id = h.dibujante_id
+     JOIN proyectos  p ON p.id = h.proyecto_id
+     ${joinLiqSQL()}
+     WHERE ${f.where}
+     ORDER BY h.fecha DESC, h.created_at DESC`,
+    f.params
+  );
+  const [txtDibujantes, txtProyectos] = await Promise.all([
+    textoSeleccion('dibujantes', f.dibujantes, 'Todos los dibujantes', 'Dibujante', 'Dibujantes'),
+    textoSeleccion('proyectos', f.proyectos, 'Todos los proyectos', 'Proyecto', 'Proyectos'),
+  ]);
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', 'attachment; filename="horas_detalle.pdf"');
+  const doc = new PDFDocument({ margin: 40, size: 'A4', layout: 'landscape' });
+  doc.pipe(res);
+  const hs = (n) => `${Number(n).toLocaleString('es-AR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} h`;
+  const money = (n) => `$ ${Number(n).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const ancho = doc.page.width - 80;
+  doc.fontSize(16).fillColor('#1a2744').text('Horas trabajadas — Detalle', 40, 40, { width: ancho, align: 'center' });
+  doc.fontSize(9).fillColor('#666').text(
+    `${textoPeriodo(req.query.desde, req.query.hasta)}  ·  Generado el ${new Date().toLocaleDateString('es-AR', { timeZone: 'America/Argentina/Cordoba' })}`,
+    { width: ancho, align: 'center' });
+  doc.text(txtDibujantes, { width: ancho, align: 'center' });
+  doc.text(txtProyectos, { width: ancho, align: 'center' });
+  doc.moveDown(0.8);
+
+  // Columnas: x y ancho (A4 apaisado: 762 pt útiles)
+  const cols = [
+    ['Fecha', 40, 55], ['Dibujante', 97, 100], ['Proyecto', 199, 140], ['Horas', 341, 40, 'right'],
+    ['Tarifa', 385, 70, 'right'], ['Costo', 459, 80, 'right'], ['Estado', 545, 55], ['Descripción', 602, 200],
+  ];
+  const encabezado = (y) => {
+    doc.rect(40, y, ancho, 18).fill('#1a2744');
+    doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#fff');
+    cols.forEach(([t, x, w, a]) => doc.text(t, x + 2, y + 5, { width: w - 4, align: a || 'left' }));
+    return y + 18;
+  };
+  let y = encabezado(doc.y);
+  let totH = 0, totC = 0;
+  rows.forEach((r, i) => {
+    const desc = r.descripcion_tarea || '—';
+    doc.font('Helvetica').fontSize(8);
+    const alto = Math.max(16, doc.heightOfString(desc, { width: 196 }) + 6);
+    if (y + alto > doc.page.height - 50) { doc.addPage(); y = encabezado(40); }
+    if (i % 2 === 1) doc.rect(40, y, ancho, alto).fill('#f8f9fa');
+    const fecha = r.fecha.split('-').reverse().join('/');
+    const vals = [fecha, r.dibujante, r.proyecto, hs(r.horas), `${money(r.tarifa)}/h`,
+      money(r.costo_total), r.liquidada ? 'Liquidada' : 'Pendiente', desc];
+    vals.forEach((v, j) => {
+      const [, x, w, a] = cols[j];
+      doc.fillColor(j === 5 ? '#b71c1c' : j === 6 ? (r.liquidada ? '#1b5e20' : '#f57f17') : '#333')
+        .text(String(v), x + 2, y + 4, { width: w - 4, align: a || 'left', lineBreak: j === 7, height: j === 7 ? undefined : 12, ellipsis: j !== 7 });
+    });
+    if (Number(r.monotributo) > 0) {
+      doc.fontSize(6.5).fillColor('#0d47a1').text(`incl. mono ${money(r.monotributo)}`, cols[5][1] + 2, y + 12, { width: cols[5][2] - 4, align: 'right' });
+    }
+    y += alto + (Number(r.monotributo) > 0 && alto < 22 ? 4 : 0);
+    totH += Number(r.horas); totC += Number(r.costo_total);
+  });
+  if (!rows.length) {
+    doc.fontSize(10).fillColor('#666').text('No hay registros de horas para los filtros elegidos.', 40, y + 10, { width: ancho, align: 'center' });
+  } else {
+    if (y > doc.page.height - 70) { doc.addPage(); y = 40; }
+    y += 6;
+    doc.rect(40, y, ancho, 24).fill('#1a2744');
+    doc.font('Helvetica-Bold').fontSize(10).fillColor('#fff');
+    doc.text(`Total de lo filtrado (${rows.length} registro${rows.length !== 1 ? 's' : ''})`, 48, y + 7, { width: 280 });
+    doc.text(hs(totH), cols[3][1] - 40, y + 7, { width: 80, align: 'right' });
+    doc.text(money(totC), cols[5][1] - 40, y + 7, { width: 120, align: 'right' });
+  }
+  doc.end();
+}
+
 // PDF del resumen: el mismo que se ve en la pantalla ("Por dibujante", o "Por proyecto"
 // con agrupar=proyecto), con los mismos filtros
 router.get('/exportar/pdf', auth.soloAdmin, async (req, res) => {
   const PDFDocument = require('pdfkit');
   const f = armarFiltros(req.query);
+  if (req.query.vista === 'detalle') return pdfDetalle(req, res, f);
   const rows = await consultaResumen(f.where, f.params);
   const [txtDibujantes, txtProyectos] = await Promise.all([
     textoSeleccion('dibujantes', f.dibujantes, 'Todos los dibujantes', 'Dibujante', 'Dibujantes'),
@@ -254,12 +337,18 @@ router.get('/exportar/pdf', auth.soloAdmin, async (req, res) => {
   const modo = ['proyecto', 'cliente'].includes(req.query.agrupar) ? req.query.agrupar : 'dibujante';
   const porProyecto = modo === 'proyecto';
   const porCliente = modo === 'cliente';
-  const conDetalle = req.query.detalle !== '0';
+  // Qué se ve abierto en pantalla: abiertos = claves de los grupos abiertos; proy = en Por
+  // cliente, "cliente-proyecto" de los proyectos que muestran sus dibujantes. Sin abiertos,
+  // detalle=0 cierra todos (y si no viene nada, va todo abierto).
+  const lista = (v) => new Set(String(v || '').split(',').map(x => x.trim()).filter(Boolean));
+  const abiertos = 'abiertos' in req.query ? lista(req.query.abiertos) : null;
+  const proyAbiertos = lista(req.query.proy);
+  const grupoAbierto = (g) => (abiertos ? abiertos.has(g.clave) : req.query.detalle !== '0');
   const porGrupo = {};
   rows.forEach(r => {
-    const clave = porCliente ? (r.cliente_id ?? 'sin') : porProyecto ? r.proyecto_id : r.dibujante_id;
+    const clave = String(porCliente ? (r.cliente_id ?? 'sin') : porProyecto ? r.proyecto_id : r.dibujante_id);
     if (!porGrupo[clave]) {
-      porGrupo[clave] = {
+      porGrupo[clave] = { clave,
         nombre: porCliente ? (r.cliente_nombre || 'Sin cliente') : porProyecto ? r.proyecto_nombre : r.dibujante_nombre,
         tarifaActual: Number(r.tarifa_actual),
         items: {}, horasTotal: 0, costoHoras: 0, monotributo: 0, costoTotal: 0, horasPendientes: 0,
@@ -270,9 +359,11 @@ router.get('/exportar/pdf', auth.soloAdmin, async (req, res) => {
     const claveItem = porCliente || !porProyecto ? r.proyecto_id : r.dibujante_id;
     const it = g.items[claveItem] ||= {
       etiqueta: porProyecto ? r.dibujante_nombre : r.proyecto_nombre,
-      horas_totales: 0, costo_horas: 0, monotributo: 0, costo_total: 0, horas_pendientes: 0, dibujantes: new Set(),
+      clave: String(claveItem),
+      horas_totales: 0, costo_horas: 0, monotributo: 0, costo_total: 0, horas_pendientes: 0, dibujantes: new Set(), filas: [],
     };
     it.dibujantes.add(r.dibujante_id);
+    it.filas.push(r);
     ['horas_totales', 'costo_horas', 'monotributo', 'costo_total', 'horas_pendientes'].forEach(k => { it[k] += Number(r[k] || 0); });
     g.horasTotal      += Number(r.horas_totales);
     g.costoHoras      += Number(r.costo_horas);
@@ -359,8 +450,8 @@ router.get('/exportar/pdf', auth.soloAdmin, async (req, res) => {
 
     let y = yInicio + 24;
 
-    // Con detalle=0 solo van los encabezados de cada grupo (como con el detalle oculto en pantalla)
-    (conDetalle ? g.proyectos : []).forEach((p, idx) => {
+    // Grupo cerrado en pantalla → solo su encabezado con el total
+    (grupoAbierto(g) ? g.proyectos : []).forEach((p, idx) => {
       if (y > 750) { doc.addPage(); y = 40; }
       if (idx % 2 === 0) doc.rect(40, y, anchoPagina, 16).fill('#ffffff');
       doc.fillColor('#666').fontSize(9);
@@ -379,10 +470,29 @@ router.get('/exportar/pdf', auth.soloAdmin, async (req, res) => {
       doc.font('Helvetica').fillColor('#1a1a1a');
       doc.text(moneyFmt(modo !== 'dibujante' ? p.costo_total : p.costo_horas), 455, y + 3, { width: 95, align: 'right' });
       y += 16;
+
+      // Por cliente: los dibujantes del proyecto, si estaba desplegado en pantalla
+      if (porCliente && proyAbiertos.has(`${g.clave}-${p.clave}`)) {
+        p.filas.slice().sort((a, b) => alfa(a.dibujante_nombre, b.dibujante_nombre)).forEach(fd => {
+          if (y > 750) { doc.addPage(); y = 40; }
+          doc.rect(40, y, anchoPagina, 14).fill('#fcfcfd');
+          doc.font('Helvetica').fontSize(8).fillColor('#888');
+          doc.text(`${fd.dibujante_nombre}${Number(fd.horas_pendientes) > 0 ? ' *' : ''}`, 64, y + 3, { width: 200 });
+          doc.text(horasFmt(fd.horas_totales), 262, y + 3, { width: 55 });
+          doc.fillColor('#999').font('Helvetica-Oblique')
+            .text(`× ${moneyFmt(tarifaEfectiva(fd.costo_horas, fd.horas_totales))}/h`, 300, y + 3, { width: 72 });
+          if (Number(fd.monotributo) > 0) {
+            doc.fillColor('#0d47a1').fontSize(7).text(`+ mono ${moneyFmt(fd.monotributo)}`, 372, y + 3, { width: 95, lineBreak: false });
+          }
+          doc.font('Helvetica').fontSize(8).fillColor('#555')
+            .text(moneyFmt(fd.costo_total), 455, y + 3, { width: 95, align: 'right' });
+          y += 14;
+        });
+      }
     });
 
     // Monotributo: de las liquidaciones, o estimado si hay horas sin liquidar
-    if (conDetalle && modo === 'dibujante' && g.monotributo > 0) {
+    if (grupoAbierto(g) && modo === 'dibujante' && g.monotributo > 0) {
       if (y > 750) { doc.addPage(); y = 40; }
       doc.rect(40, y, anchoPagina, 16).fill('#f0f4ff');
       doc.fillColor('#0d47a1').fontSize(9).font('Helvetica-Oblique');

@@ -77,9 +77,11 @@ function BarraTotal({ horas, costo, etiqueta = 'Total de lo filtrado' }) {
 
 // Grupos desplegables: el botón general muestra u oculta el detalle de todos;
 // cada grupo se puede abrir o cerrar tocando su encabezado.
-function useDesplegables(detalle) {
+// El estado vive en la pantalla principal, para que el PDF salga igual a lo que se ve.
+function useDesplegables(porDefecto, reinicio) {
   const [cambios, setCambios] = useState({});
-  useEffect(() => { setCambios({}); }, [detalle]);
+  useEffect(() => { setCambios({}); }, [porDefecto, reinicio]);
+  const detalle = porDefecto;
   const abierto = (clave) => (clave in cambios ? cambios[clave] : detalle);
   const alternar = (clave) => setCambios(c => ({ ...c, [clave]: !abierto(clave) }));
   return [abierto, alternar];
@@ -135,8 +137,12 @@ const marcaPendiente = (pendientes) => Number(pendientes) > 0 && (
   <span title="Incluye horas sin liquidar (estimado)" style={{ color: '#f57f17' }}> *</span>
 );
 
-function TablaResumen({ resumen, detalle }) {
-  const [abierto, alternar] = useDesplegables(detalle);
+// Clave de cada grupo según la vista (la misma que usa el PDF)
+function claveGrupo(r, modo) {
+  return String(modo === 'cliente' ? (r.cliente_id ?? 'sin') : modo === 'proyecto' ? r.proyecto_id : r.dibujante_id);
+}
+
+function TablaResumen({ resumen, abierto, alternar }) {
   if (!resumen.length) return SIN_REGISTROS;
   const porDibujante = {};
   resumen.forEach(r => {
@@ -188,14 +194,12 @@ function TablaResumen({ resumen, detalle }) {
 
 // Mismo resumen, agrupado por proyecto (renglón = dibujante) o por cliente
 // (renglón = proyecto, que a su vez se despliega para ver sus dibujantes)
-function TablaAgrupada({ resumen, modo, detalle }) {
-  const [abierto, alternar] = useDesplegables(detalle);
-  const [proyAbierto, alternarProy] = useDesplegables(false);
+function TablaAgrupada({ resumen, modo, abierto, alternar, proyAbierto, alternarProy }) {
   if (!resumen.length) return SIN_REGISTROS;
   const porCliente = modo === 'cliente';
   const grupos = {};
   resumen.forEach(r => {
-    const clave = porCliente ? (r.cliente_id ?? 'sin') : r.proyecto_id;
+    const clave = claveGrupo(r, modo);
     const g = grupos[clave] ||= {
       nombre: porCliente ? (r.cliente_nombre || 'Sin cliente') : r.proyecto_nombre,
       sub: porCliente ? '' : r.cliente_nombre, items: {}, horas: 0, costo: 0,
@@ -426,6 +430,9 @@ export default function Horas() {
   const [vista, setVista] = useState('resumen');
   // Detalle de los grupos (Por dibujante / proyecto / cliente): visible u oculto para todos
   const [detalle, setDetalle] = useState(true);
+  // Cada grupo (y cada proyecto, en Por cliente) se puede abrir o cerrar por separado
+  const [grupoAbierto, alternarGrupo] = useDesplegables(detalle, vista);
+  const [proyAbierto, alternarProy] = useDesplegables(false, `${vista}-${detalle}`);
 
   const filtrosEfectivos = (() => {
     const base = {
@@ -489,8 +496,18 @@ export default function Horas() {
     Object.entries(filtrosEfectivos).forEach(([k, v]) => { if (v) params.set(k, v); });
     // En las vistas "Por proyecto" y "Por cliente" se exporta agrupado igual
     if (vista === 'proyecto' || vista === 'cliente') params.set('agrupar', vista);
-    // Con el detalle oculto, el PDF sale solo con los totales de cada grupo
-    if (!detalle && ['resumen', 'proyecto', 'cliente'].includes(vista)) params.set('detalle', '0');
+    // El PDF sale igual a la pantalla: qué grupos están abiertos y, en Por cliente,
+    // qué proyectos muestran sus dibujantes. En Detalle, la lista de registros.
+    if (['resumen', 'proyecto', 'cliente'].includes(vista)) {
+      const modo = vista === 'resumen' ? 'dibujante' : vista;
+      const claves = [...new Set(resumen.map(r => claveGrupo(r, modo)))];
+      params.set('abiertos', claves.filter(grupoAbierto).join(','));
+      if (vista === 'cliente') {
+        const proy = [...new Set(resumen.map(r => `${claveGrupo(r, 'cliente')}-${r.proyecto_id}`))];
+        params.set('proy', proy.filter(proyAbierto).join(','));
+      }
+    }
+    if (vista === 'detalle') params.set('vista', 'detalle');
     const token = getAccessToken();
     if (token) params.set('token', token);
     window.open(`${BASE}/horas/exportar/${formato}?${params}`, '_blank');
@@ -574,8 +591,11 @@ export default function Horas() {
 
       {vista === 'liquidaciones' ? <LiquidacionesDibujantes filtros={filtrosEfectivos} />
       : cargando ? <p style={{ color: '#666', fontSize: '14px' }}>Cargando…</p>
-      : vista === 'resumen' ? <TablaResumen resumen={resumen} detalle={detalle} />
-      : vista === 'proyecto' || vista === 'cliente' ? <TablaAgrupada resumen={resumen} modo={vista} detalle={detalle} />
+      : vista === 'resumen' ? <TablaResumen resumen={resumen} abierto={grupoAbierto} alternar={alternarGrupo} />
+      : vista === 'proyecto' || vista === 'cliente' ? (
+        <TablaAgrupada resumen={resumen} modo={vista} abierto={grupoAbierto} alternar={alternarGrupo}
+          proyAbierto={proyAbierto} alternarProy={alternarProy} />
+      )
       : vista === 'liquidar' ? (
         <div style={{ background: '#fff', border: '1px solid #e0e0e0', borderRadius: '12px', padding: '24px' }}>
           <PanelLiquidacion
