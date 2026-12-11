@@ -238,94 +238,74 @@ async function textoSeleccion(tabla, ids, todos, singular, plural) {
   return `${titulo}: ${nombres.join(', ')}`;
 }
 
-// PDF de la vista Detalle: cada carga de horas, en el mismo orden que la pantalla
-async function pdfDetalle(req, res, f) {
+// PDF de una tabla tal como se ve en pantalla (Detalle, Liquidar, Liquidaciones): la
+// pantalla manda las columnas y los renglones ya filtrados y ordenados, y acá solo se dibujan.
+// Cuerpo: { titulo, lineas: [texto], columnas: [{ titulo, ancho, alinear }], filas: [[texto]],
+//           total: [texto] | null, apaisado, archivo }
+router.post('/exportar/tabla', auth.soloAdmin, (req, res) => {
   const PDFDocument = require('pdfkit');
-  const { rows } = await query(
-    `SELECT to_char(h.fecha, 'YYYY-MM-DD') AS fecha, d.nombre AS dibujante, p.nombre AS proyecto,
-            h.horas, h.descripcion_tarea,
-            ${tarifaSQL()} AS tarifa, ${monotributoSQL()} AS monotributo,
-            ${costoSQL()} AS costo_total, ${liquidadaSQL()} AS liquidada
-     FROM horas_dibujantes h
-     JOIN dibujantes d ON d.id = h.dibujante_id
-     JOIN proyectos  p ON p.id = h.proyecto_id
-     ${joinLiqSQL()}
-     WHERE ${f.where}
-     ORDER BY h.fecha DESC, h.created_at DESC`,
-    f.params
-  );
-  const [txtDibujantes, txtProyectos] = await Promise.all([
-    textoSeleccion('dibujantes', f.dibujantes, 'Todos los dibujantes', 'Dibujante', 'Dibujantes'),
-    textoSeleccion('proyectos', f.proyectos, 'Todos los proyectos', 'Proyecto', 'Proyectos'),
-  ]);
+  const { titulo = 'Horas trabajadas', lineas = [], columnas = [], filas = [], total = null, apaisado = false, archivo = 'horas' } = req.body || {};
+  if (!Array.isArray(columnas) || !columnas.length || !Array.isArray(filas)) return res.status(400).json({ error: 'Faltan columnas o filas' });
+
   res.setHeader('Content-Type', 'application/pdf');
-  res.setHeader('Content-Disposition', 'attachment; filename="horas_detalle.pdf"');
-  const doc = new PDFDocument({ margin: 40, size: 'A4', layout: 'landscape' });
+  res.setHeader('Content-Disposition', `attachment; filename="${String(archivo).replace(/[^\w-]/g, '_')}.pdf"`);
+  const doc = new PDFDocument({ margin: 40, size: 'A4', layout: apaisado ? 'landscape' : 'portrait' });
   doc.pipe(res);
-  const hs = (n) => `${Number(n).toLocaleString('es-AR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} h`;
-  const money = (n) => `$ ${Number(n).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
   const ancho = doc.page.width - 80;
-  doc.fontSize(16).fillColor('#1a2744').text('Horas trabajadas — Detalle', 40, 40, { width: ancho, align: 'center' });
-  doc.fontSize(9).fillColor('#666').text(
-    `${textoPeriodo(req.query.desde, req.query.hasta)}  ·  Generado el ${new Date().toLocaleDateString('es-AR', { timeZone: 'America/Argentina/Cordoba' })}`,
-    { width: ancho, align: 'center' });
-  doc.text(txtDibujantes, { width: ancho, align: 'center' });
-  doc.text(txtProyectos, { width: ancho, align: 'center' });
+  doc.fontSize(16).fillColor('#1a2744').text(`${titulo} — VJV Arquitectos`, 40, 40, { width: ancho, align: 'center' });
+  doc.fontSize(9).fillColor('#666');
+  [...lineas, `Generado el ${new Date().toLocaleDateString('es-AR', { timeZone: 'America/Argentina/Cordoba' })}`]
+    .forEach(l => doc.text(String(l), { width: ancho, align: 'center' }));
   doc.moveDown(0.8);
 
-  // Columnas: x y ancho (A4 apaisado: 762 pt útiles)
-  const cols = [
-    ['Fecha', 40, 55], ['Dibujante', 97, 100], ['Proyecto', 199, 140], ['Horas', 341, 40, 'right'],
-    ['Tarifa', 385, 70, 'right'], ['Costo', 459, 80, 'right'], ['Estado', 545, 55], ['Descripción', 602, 200],
-  ];
+  // Anchos relativos → puntos
+  const sumaAnchos = columnas.reduce((acc, c) => acc + (Number(c.ancho) || 1), 0);
+  let x = 40;
+  const cols = columnas.map(c => {
+    const w = ancho * (Number(c.ancho) || 1) / sumaAnchos;
+    const col = { titulo: String(c.titulo ?? ''), x, w, alinear: c.alinear === 'derecha' ? 'right' : c.alinear === 'centro' ? 'center' : 'left' };
+    x += w;
+    return col;
+  });
   const encabezado = (y) => {
     doc.rect(40, y, ancho, 18).fill('#1a2744');
     doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#fff');
-    cols.forEach(([t, x, w, a]) => doc.text(t, x + 2, y + 5, { width: w - 4, align: a || 'left' }));
+    cols.forEach(c => doc.text(c.titulo, c.x + 3, y + 5, { width: c.w - 6, align: c.alinear, lineBreak: false }));
     return y + 18;
   };
+  const altoFila = (fila, fuente) => {
+    doc.font(fuente).fontSize(8);
+    return Math.max(16, ...cols.map((c, j) => doc.heightOfString(String(fila[j] ?? ''), { width: c.w - 6 }) + 6));
+  };
+  const finPagina = doc.page.height - 50;
   let y = encabezado(doc.y);
-  let totH = 0, totC = 0;
-  rows.forEach((r, i) => {
-    const desc = r.descripcion_tarea || '—';
-    doc.font('Helvetica').fontSize(8);
-    const alto = Math.max(16, doc.heightOfString(desc, { width: 196 }) + 6);
-    if (y + alto > doc.page.height - 50) { doc.addPage(); y = encabezado(40); }
+  filas.forEach((fila, i) => {
+    const alto = altoFila(fila, 'Helvetica');
+    if (y + alto > finPagina) { doc.addPage(); y = encabezado(40); }
     if (i % 2 === 1) doc.rect(40, y, ancho, alto).fill('#f8f9fa');
-    const fecha = r.fecha.split('-').reverse().join('/');
-    const vals = [fecha, r.dibujante, r.proyecto, hs(r.horas), `${money(r.tarifa)}/h`,
-      money(r.costo_total), r.liquidada ? 'Liquidada' : 'Pendiente', desc];
-    vals.forEach((v, j) => {
-      const [, x, w, a] = cols[j];
-      doc.fillColor(j === 5 ? '#b71c1c' : j === 6 ? (r.liquidada ? '#1b5e20' : '#f57f17') : '#333')
-        .text(String(v), x + 2, y + 4, { width: w - 4, align: a || 'left', lineBreak: j === 7, height: j === 7 ? undefined : 12, ellipsis: j !== 7 });
-    });
-    if (Number(r.monotributo) > 0) {
-      doc.fontSize(6.5).fillColor('#0d47a1').text(`incl. mono ${money(r.monotributo)}`, cols[5][1] + 2, y + 12, { width: cols[5][2] - 4, align: 'right' });
-    }
-    y += alto + (Number(r.monotributo) > 0 && alto < 22 ? 4 : 0);
-    totH += Number(r.horas); totC += Number(r.costo_total);
+    doc.font('Helvetica').fontSize(8).fillColor('#333');
+    cols.forEach((c, j) => doc.text(String(fila[j] ?? ''), c.x + 3, y + 4, { width: c.w - 6, align: c.alinear }));
+    y += alto;
   });
-  if (!rows.length) {
-    doc.fontSize(10).fillColor('#666').text('No hay registros de horas para los filtros elegidos.', 40, y + 10, { width: ancho, align: 'center' });
-  } else {
-    if (y > doc.page.height - 70) { doc.addPage(); y = 40; }
+  if (!filas.length) {
+    doc.font('Helvetica').fontSize(10).fillColor('#666').text('No hay registros para los filtros elegidos.', 40, y + 10, { width: ancho, align: 'center' });
+  } else if (Array.isArray(total)) {
+    const alto = altoFila(total, 'Helvetica-Bold') + 4;
+    if (y + alto + 6 > finPagina) { doc.addPage(); y = 40; }
     y += 6;
-    doc.rect(40, y, ancho, 24).fill('#1a2744');
-    doc.font('Helvetica-Bold').fontSize(10).fillColor('#fff');
-    doc.text(`Total de lo filtrado (${rows.length} registro${rows.length !== 1 ? 's' : ''})`, 48, y + 7, { width: 280 });
-    doc.text(hs(totH), cols[3][1] - 40, y + 7, { width: 80, align: 'right' });
-    doc.text(money(totC), cols[5][1] - 40, y + 7, { width: 120, align: 'right' });
+    doc.rect(40, y, ancho, alto).fill('#1a2744');
+    doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#fff');
+    cols.forEach((c, j) => doc.text(String(total[j] ?? ''), c.x + 3, y + 6, { width: c.w - 6, align: c.alinear }));
   }
   doc.end();
-}
+});
 
 // PDF del resumen: el mismo que se ve en la pantalla ("Por dibujante", o "Por proyecto"
 // con agrupar=proyecto), con los mismos filtros
 router.get('/exportar/pdf', auth.soloAdmin, async (req, res) => {
   const PDFDocument = require('pdfkit');
   const f = armarFiltros(req.query);
-  if (req.query.vista === 'detalle') return pdfDetalle(req, res, f);
   const rows = await consultaResumen(f.where, f.params);
   const [txtDibujantes, txtProyectos] = await Promise.all([
     textoSeleccion('dibujantes', f.dibujantes, 'Todos los dibujantes', 'Dibujante', 'Dibujantes'),

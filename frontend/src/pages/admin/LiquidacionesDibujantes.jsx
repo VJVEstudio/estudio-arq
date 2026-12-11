@@ -96,7 +96,7 @@ function ModalCorregir({ liq, onCerrar, onGuardado }) {
   );
 }
 
-export default function LiquidacionesDibujantes({ filtros }) {
+export default function LiquidacionesDibujantes({ filtros, refVisibles }) {
   const [lista, setLista] = useState([]);
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState('');
@@ -121,6 +121,8 @@ export default function LiquidacionesDibujantes({ filtros }) {
 
   const visibles = soloAlertas ? lista.filter(l => l.alertas.length) : lista;
   const conAlertas = lista.filter(l => l.alertas.length).length;
+  // La pantalla de Horas usa esta lista para el PDF (lo mismo que se ve)
+  if (refVisibles) refVisibles.current = visibles;
   const total = visibles.reduce((s, l) => s + l.monto_total, 0);
   const alternar = (id) => setAbiertas(a => { const n = new Set(a); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   const th = { textAlign: 'left', padding: '10px 14px', fontSize: '12px', color: '#666', borderBottom: '1px solid #e0e0e0', fontWeight: 500, whiteSpace: 'nowrap' };

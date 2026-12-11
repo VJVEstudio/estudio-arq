@@ -65,6 +65,7 @@ let res = await hacerPeticion(accessToken);
   }
 
   if (res.status === 204) return null;
+  if (opts.crudo) return res;
   return res.json();
 }
 
@@ -75,3 +76,16 @@ export const patch = (url, body) => api(url, { method: 'PATCH', body });
 export const del   = (url)       => api(url, { method: 'DELETE' });
 // Envía un FormData (por ejemplo, un mensaje con fotos)
 export const enviarForm = (url, formData) => api(url, { method: 'POST', body: formData });
+
+// Pide un archivo con POST (por ejemplo, un PDF armado con lo que hay en pantalla) y lo descarga
+export async function descargarPost(url, body, nombre) {
+  const res = await api(url, { method: 'POST', body, crudo: true });
+  const blob = await res.blob();
+  const enlace = document.createElement('a');
+  enlace.href = URL.createObjectURL(blob);
+  enlace.download = nombre;
+  document.body.appendChild(enlace);
+  enlace.click();
+  enlace.remove();
+  setTimeout(() => URL.revokeObjectURL(enlace.href), 10000);
+}
