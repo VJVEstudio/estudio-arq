@@ -143,6 +143,72 @@ function TablaResumen({ resumen }) {
   );
 }
 
+// Mismo resumen, agrupado por proyecto: cada proyecto con sus dibujantes
+function TablaPorProyecto({ resumen }) {
+  if (!resumen.length) return (
+    <p style={{ color: '#999', fontSize: '14px', textAlign: 'center', padding: '32px' }}>
+      No hay registros para los filtros seleccionados.
+    </p>
+  );
+  const porProyecto = {};
+  resumen.forEach(r => {
+    if (!porProyecto[r.proyecto_id]) {
+      porProyecto[r.proyecto_id] = { nombre: r.proyecto_nombre, cliente: r.cliente_nombre, filas: [], horas: 0, costo: 0 };
+    }
+    const p = porProyecto[r.proyecto_id];
+    p.filas.push(r);
+    p.horas += Number(r.horas_totales);
+    p.costo += Number(r.costo_total);
+  });
+  const proyectos = Object.entries(porProyecto)
+    .sort(([, a], [, b]) => String(a.nombre).localeCompare(String(b.nombre), 'es'));
+  const t = totalesResumen(resumen);
+  const celda = { padding: '8px 16px' };
+  return (
+    <div style={{ marginBottom: '28px' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+        {proyectos.map(([id, p]) => (
+          <div key={id} style={{ background: '#fff', border: '1px solid #e0e0e0', borderRadius: '10px', overflow: 'hidden' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', padding: '12px 16px', background: '#f8f9fa', borderBottom: '1px solid #e0e0e0' }}>
+              <div style={{ display: 'flex', gap: '20px', alignItems: 'center' }}>
+                <span style={{ fontWeight: 500 }}>{p.nombre}</span>
+                {p.cliente && <span style={{ fontSize: '12px', color: '#666' }}>{p.cliente}</span>}
+              </div>
+              <div style={{ display: 'flex', gap: '24px', fontSize: '14px' }}>
+                <span><strong>{p.horas.toFixed(1)}</strong> h totales</span>
+                <span style={{ fontWeight: 600, color: '#b71c1c' }}>{fmt(p.costo)}</span>
+              </div>
+            </div>
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
+              <tbody>
+                {p.filas
+                  .slice().sort((a, b) => String(a.dibujante_nombre).localeCompare(String(b.dibujante_nombre), 'es'))
+                  .map(r => (
+                  <tr key={r.dibujante_id} style={{ borderBottom: '1px solid #e0e0e0' }}>
+                    <td style={{ ...celda, color: '#666' }}>
+                      {r.dibujante_nombre}{Number(r.horas_pendientes) > 0 && <span title="Incluye horas sin liquidar (estimado)" style={{ color: '#f57f17' }}> *</span>}
+                    </td>
+                    <td style={celda}>{Number(r.horas_totales).toFixed(1)} h</td>
+                    <td style={{ ...celda, fontFamily: 'monospace', fontSize: '12px', color: '#999' }}>× {fmt(tarifaEfectiva(r.costo_horas, r.horas_totales))}/h</td>
+                    <td style={{ ...celda, fontSize: '12px', color: '#0d47a1' }}>{Number(r.monotributo || 0) > 0 ? `+ monotributo ${fmt(r.monotributo)}` : ''}</td>
+                    <td style={{ ...celda, textAlign: 'right', fontWeight: 500 }}>{fmt(r.costo_total)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ))}
+        <BarraTotal horas={t.horas} costo={t.costoTotal} />
+        {t.horasPendientes > 0 && (
+          <p style={{ margin: 0, fontSize: '12px', color: '#666' }}>
+            <span style={{ color: '#f57f17' }}>*</span> Incluye horas sin liquidar, valuadas a la tarifa actual del dibujante más su monotributo mensual actual repartido por horas (estimado hasta que se liquiden).
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function PanelLiquidacion({ pendientes, socios, destinatarios, onLiquidar, cargando }) {
   const [seleccion, setSeleccion] = useState(null);
   const [pagado_por_estudio, setPagadoPorEstudio] = useState(true);
@@ -417,7 +483,7 @@ export default function Horas() {
         )}
 
         <div style={{ marginLeft: 'auto', display: 'flex', gap: '4px' }}>
-          {['resumen', 'detalle', 'liquidar', 'liquidaciones'].map(v => (
+          {['resumen', 'proyecto', 'detalle', 'liquidar', 'liquidaciones'].map(v => (
             <button key={v} onClick={() => setVista(v)} style={{
               padding: '6px 14px', fontSize: '13px', borderRadius: '20px', border: '1px solid',
               borderColor: vista === v ? AZUL : '#d0d0d0',
@@ -425,7 +491,7 @@ export default function Horas() {
               color:       vista === v ? 'white' : '#666',
               cursor: 'pointer', fontFamily: 'inherit',
             }}>
-              {v === 'detalle' ? 'Detalle' : v === 'resumen' ? 'Por dibujante' : v === 'liquidaciones' ? '📒 Liquidaciones' : `💰 Liquidar (${pendientes.length})`}
+              {v === 'detalle' ? 'Detalle' : v === 'resumen' ? 'Por dibujante' : v === 'proyecto' ? 'Por proyecto' : v === 'liquidaciones' ? '📒 Liquidaciones' : `💰 Liquidar (${pendientes.length})`}
             </button>
           ))}
         </div>
@@ -436,6 +502,7 @@ export default function Horas() {
       {vista === 'liquidaciones' ? <LiquidacionesDibujantes filtros={filtrosEfectivos} />
       : cargando ? <p style={{ color: '#666', fontSize: '14px' }}>Cargando…</p>
       : vista === 'resumen' ? <TablaResumen resumen={resumen} />
+      : vista === 'proyecto' ? <TablaPorProyecto resumen={resumen} />
       : vista === 'liquidar' ? (
         <div style={{ background: '#fff', border: '1px solid #e0e0e0', borderRadius: '12px', padding: '24px' }}>
           <PanelLiquidacion
