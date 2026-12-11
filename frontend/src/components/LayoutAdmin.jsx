@@ -13,6 +13,7 @@ const NAV = [
   { grupo: 'Gestión', items: [
     { to: '/admin/clientes-proyectos', label: 'Clientes y Proyectos', icono: '📐' },
     { to: '/admin/honorarios', label: 'Honorarios', icono: '📑' },
+    { to: '/admin/rendiciones', label: 'Rendiciones', icono: '📋' },
     { to: '/admin/seguimiento', label: 'Seguimiento', icono: '💬' },
   ]},
 { grupo: 'Finanzas', items: [
@@ -26,9 +27,6 @@ const NAV = [
   ]},
 { grupo: 'Reportes', items: [
     { to: '/admin/reportes', label: 'Reporte general', icono: '📊' },
-  ]},
-  { grupo: 'Obras', items: [
-    { to: '/admin/rendiciones', label: 'Rendiciones', icono: '📋' },
   ]},
   { grupo: 'Configuración', items: [
     { to: '/admin/usuarios', label: 'Usuarios', icono: '👤' },
