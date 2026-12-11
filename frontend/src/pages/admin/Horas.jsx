@@ -75,12 +75,75 @@ function BarraTotal({ horas, costo, etiqueta = 'Total de lo filtrado' }) {
   );
 }
 
-function TablaResumen({ resumen }) {
-  if (!resumen.length) return (
-    <p style={{ color: '#999', fontSize: '14px', textAlign: 'center', padding: '32px' }}>
-      No hay registros para los filtros seleccionados.
-    </p>
+// Grupos desplegables: el botón general muestra u oculta el detalle de todos;
+// cada grupo se puede abrir o cerrar tocando su encabezado.
+// El estado vive en la pantalla principal, para que el PDF salga igual a lo que se ve.
+function useDesplegables(porDefecto, reinicio) {
+  const [cambios, setCambios] = useState({});
+  useEffect(() => { setCambios({}); }, [porDefecto, reinicio]);
+  const detalle = porDefecto;
+  const abierto = (clave) => (clave in cambios ? cambios[clave] : detalle);
+  const alternar = (clave) => setCambios(c => ({ ...c, [clave]: !abierto(clave) }));
+  return [abierto, alternar];
+}
+
+function Flecha({ abierta }) {
+  return (
+    <span style={{ display: 'inline-block', width: '14px', color: '#888', fontSize: '11px', transition: 'transform .15s', transform: abierta ? 'rotate(90deg)' : 'none' }}>▶</span>
   );
+}
+
+function EncabezadoGrupo({ abierto, onAlternar, nombre, sub, horas, costo }) {
+  return (
+    <div onClick={onAlternar} style={{
+      display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px',
+      padding: '12px 16px', background: '#f8f9fa', borderBottom: abierto ? '1px solid #e0e0e0' : 'none',
+      cursor: 'pointer', userSelect: 'none',
+    }}>
+      <div style={{ display: 'flex', gap: '14px', alignItems: 'center' }}>
+        <Flecha abierta={abierto} />
+        <span style={{ fontWeight: 500 }}>{nombre}</span>
+        {sub && <span style={{ fontSize: '12px', color: '#666' }}>{sub}</span>}
+      </div>
+      <div style={{ display: 'flex', gap: '24px', fontSize: '14px' }}>
+        <span><strong>{horas.toFixed(1)}</strong> h totales</span>
+        <span style={{ fontWeight: 600, color: '#b71c1c' }}>{fmt(costo)}</span>
+      </div>
+    </div>
+  );
+}
+
+const SIN_REGISTROS = (
+  <p style={{ color: '#999', fontSize: '14px', textAlign: 'center', padding: '32px' }}>
+    No hay registros para los filtros seleccionados.
+  </p>
+);
+
+function PieResumen({ resumen }) {
+  const t = totalesResumen(resumen);
+  return (
+    <>
+      <BarraTotal horas={t.horas} costo={t.costoTotal} />
+      {t.horasPendientes > 0 && (
+        <p style={{ margin: 0, fontSize: '12px', color: '#666' }}>
+          <span style={{ color: '#f57f17' }}>*</span> Incluye horas sin liquidar, valuadas a la tarifa actual del dibujante más su monotributo mensual actual repartido por horas (estimado hasta que se liquiden).
+        </p>
+      )}
+    </>
+  );
+}
+
+const marcaPendiente = (pendientes) => Number(pendientes) > 0 && (
+  <span title="Incluye horas sin liquidar (estimado)" style={{ color: '#f57f17' }}> *</span>
+);
+
+// Clave de cada grupo según la vista (la misma que usa el PDF)
+function claveGrupo(r, modo) {
+  return String(modo === 'cliente' ? (r.cliente_id ?? 'sin') : modo === 'proyecto' ? r.proyecto_id : r.dibujante_id);
+}
+
+function TablaResumen({ resumen, abierto, alternar }) {
+  if (!resumen.length) return SIN_REGISTROS;
   const porDibujante = {};
   resumen.forEach(r => {
     if (!porDibujante[r.dibujante_id]) {
@@ -93,67 +156,50 @@ function TablaResumen({ resumen }) {
     d.costo += Number(r.costo_total);
     d.pendientes += Number(r.horas_pendientes || 0);
   });
-  const t = totalesResumen(resumen);
   return (
     <div style={{ marginBottom: '28px' }}>
       <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
         {Object.entries(porDibujante).map(([id, d]) => (
           <div key={id} style={{ background: '#fff', border: '1px solid #e0e0e0', borderRadius: '10px', overflow: 'hidden' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', padding: '12px 16px', background: '#f8f9fa', borderBottom: '1px solid #e0e0e0' }}>
-              <div style={{ display: 'flex', gap: '20px', alignItems: 'center' }}>
-                <span style={{ fontWeight: 500 }}>{d.nombre}</span>
-                <span style={{ fontSize: '12px', color: '#666' }}>Tarifa actual: {fmt(d.tarifa_actual)}/h</span>
-              </div>
-              <div style={{ display: 'flex', gap: '24px', fontSize: '14px' }}>
-                <span><strong>{d.horas.toFixed(1)}</strong> h totales</span>
-                <span style={{ fontWeight: 600, color: '#b71c1c' }}>{fmt(d.costo)}</span>
-              </div>
-            </div>
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
-              <tbody>
-                {d.proyectos.map(p => (
-                  <tr key={p.proyecto_id} style={{ borderBottom: '1px solid #e0e0e0' }}>
-                    <td style={{ padding: '8px 16px', color: '#666' }}>
-                      {p.proyecto_nombre}{Number(p.horas_pendientes) > 0 && <span title="Incluye horas sin liquidar (estimado)" style={{ color: '#f57f17' }}> *</span>}
-                    </td>
-                    <td style={{ padding: '8px 16px' }}>{Number(p.horas_totales).toFixed(1)} h</td>
-                    <td style={{ padding: '8px 16px', fontFamily: 'monospace', fontSize: '12px', color: '#999' }}>× {fmt(tarifaEfectiva(p.costo_horas, p.horas_totales))}/h</td>
-                    <td style={{ padding: '8px 16px', textAlign: 'right', fontWeight: 500 }}>{fmt(p.costo_horas)}</td>
-                  </tr>
-                ))}
-                {d.monotributo > 0 && (
-                  <tr style={{ borderBottom: '1px solid #e0e0e0', background: '#f0f4ff' }}>
-                    <td style={{ padding: '8px 16px', color: '#0d47a1', fontWeight: 500 }}>Monotributo</td>
-                    <td colSpan={2} style={{ padding: '8px 16px', color: '#666', fontSize: '12px' }}>{d.pendientes > 0 ? <>estimado con el monotributo mensual actual <span style={{ color: '#f57f17' }}>*</span></> : 'parte de las liquidaciones'}</td>
-                    <td style={{ padding: '8px 16px', textAlign: 'right', fontWeight: 600, color: '#0d47a1' }}>{fmt(d.monotributo)}</td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
+            <EncabezadoGrupo abierto={abierto(id)} onAlternar={() => alternar(id)} nombre={d.nombre}
+              sub={`Tarifa actual: ${fmt(d.tarifa_actual)}/h`} horas={d.horas} costo={d.costo} />
+            {abierto(id) && (
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
+                <tbody>
+                  {d.proyectos.map(p => (
+                    <tr key={p.proyecto_id} style={{ borderBottom: '1px solid #e0e0e0' }}>
+                      <td style={{ padding: '8px 16px 8px 44px', color: '#666' }}>{p.proyecto_nombre}{marcaPendiente(p.horas_pendientes)}</td>
+                      <td style={{ padding: '8px 16px' }}>{Number(p.horas_totales).toFixed(1)} h</td>
+                      <td style={{ padding: '8px 16px', fontFamily: 'monospace', fontSize: '12px', color: '#999' }}>× {fmt(tarifaEfectiva(p.costo_horas, p.horas_totales))}/h</td>
+                      <td style={{ padding: '8px 16px', textAlign: 'right', fontWeight: 500 }}>{fmt(p.costo_horas)}</td>
+                    </tr>
+                  ))}
+                  {d.monotributo > 0 && (
+                    <tr style={{ borderBottom: '1px solid #e0e0e0', background: '#f0f4ff' }}>
+                      <td style={{ padding: '8px 16px 8px 44px', color: '#0d47a1', fontWeight: 500 }}>Monotributo</td>
+                      <td colSpan={2} style={{ padding: '8px 16px', color: '#666', fontSize: '12px' }}>{d.pendientes > 0 ? <>estimado con el monotributo mensual actual <span style={{ color: '#f57f17' }}>*</span></> : 'parte de las liquidaciones'}</td>
+                      <td style={{ padding: '8px 16px', textAlign: 'right', fontWeight: 600, color: '#0d47a1' }}>{fmt(d.monotributo)}</td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            )}
           </div>
         ))}
-        <BarraTotal horas={t.horas} costo={t.costoTotal} />
-        {t.horasPendientes > 0 && (
-          <p style={{ margin: 0, fontSize: '12px', color: '#666' }}>
-            <span style={{ color: '#f57f17' }}>*</span> Incluye horas sin liquidar, valuadas a la tarifa actual del dibujante más su monotributo mensual actual repartido por horas (estimado hasta que se liquiden).
-          </p>
-        )}
+        <PieResumen resumen={resumen} />
       </div>
     </div>
   );
 }
 
-// Mismo resumen, agrupado por proyecto (renglón = dibujante) o por cliente (renglón = proyecto)
-function TablaAgrupada({ resumen, modo }) {
-  if (!resumen.length) return (
-    <p style={{ color: '#999', fontSize: '14px', textAlign: 'center', padding: '32px' }}>
-      No hay registros para los filtros seleccionados.
-    </p>
-  );
+// Mismo resumen, agrupado por proyecto (renglón = dibujante) o por cliente
+// (renglón = proyecto, que a su vez se despliega para ver sus dibujantes)
+function TablaAgrupada({ resumen, modo, abierto, alternar, proyAbierto, alternarProy }) {
+  if (!resumen.length) return SIN_REGISTROS;
   const porCliente = modo === 'cliente';
   const grupos = {};
   resumen.forEach(r => {
-    const clave = porCliente ? (r.cliente_id ?? 'sin') : r.proyecto_id;
+    const clave = claveGrupo(r, modo);
     const g = grupos[clave] ||= {
       nombre: porCliente ? (r.cliente_nombre || 'Sin cliente') : r.proyecto_nombre,
       sub: porCliente ? '' : r.cliente_nombre, items: {}, horas: 0, costo: 0,
@@ -161,59 +207,66 @@ function TablaAgrupada({ resumen, modo }) {
     const claveItem = porCliente ? r.proyecto_id : r.dibujante_id;
     const it = g.items[claveItem] ||= {
       etiqueta: porCliente ? r.proyecto_nombre : r.dibujante_nombre,
-      horas_totales: 0, costo_horas: 0, monotributo: 0, costo_total: 0, horas_pendientes: 0, dibujantes: new Set(),
+      horas_totales: 0, costo_horas: 0, monotributo: 0, costo_total: 0, horas_pendientes: 0, filas: [],
     };
     ['horas_totales', 'costo_horas', 'monotributo', 'costo_total', 'horas_pendientes'].forEach(k => { it[k] += Number(r[k] || 0); });
-    it.dibujantes.add(r.dibujante_id);
+    it.filas.push(r);
     g.horas += Number(r.horas_totales);
     g.costo += Number(r.costo_total);
   });
   const alfa = (a, b) => String(a).localeCompare(String(b), 'es');
   const lista = Object.entries(grupos).sort(([, a], [, b]) => alfa(a.nombre, b.nombre));
-  const t = totalesResumen(resumen);
   const celda = { padding: '8px 16px' };
+  const celdasMonto = (r) => (
+    <>
+      <td style={{ ...celda, fontSize: '12px', color: '#0d47a1' }}>{Number(r.monotributo) > 0 ? `+ monotributo ${fmt(r.monotributo)}` : ''}</td>
+      <td style={{ ...celda, textAlign: 'right', fontWeight: 500 }}>{fmt(r.costo_total)}</td>
+    </>
+  );
   return (
     <div style={{ marginBottom: '28px' }}>
       <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
         {lista.map(([id, g]) => (
           <div key={id} style={{ background: '#fff', border: '1px solid #e0e0e0', borderRadius: '10px', overflow: 'hidden' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', padding: '12px 16px', background: '#f8f9fa', borderBottom: '1px solid #e0e0e0' }}>
-              <div style={{ display: 'flex', gap: '20px', alignItems: 'center' }}>
-                <span style={{ fontWeight: 500 }}>{g.nombre}</span>
-                {g.sub && <span style={{ fontSize: '12px', color: '#666' }}>{g.sub}</span>}
-              </div>
-              <div style={{ display: 'flex', gap: '24px', fontSize: '14px' }}>
-                <span><strong>{g.horas.toFixed(1)}</strong> h totales</span>
-                <span style={{ fontWeight: 600, color: '#b71c1c' }}>{fmt(g.costo)}</span>
-              </div>
-            </div>
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
-              <tbody>
-                {Object.entries(g.items).sort(([, a], [, b]) => alfa(a.etiqueta, b.etiqueta)).map(([k, r]) => (
-                  <tr key={k} style={{ borderBottom: '1px solid #e0e0e0' }}>
-                    <td style={{ ...celda, color: '#666' }}>
-                      {r.etiqueta}{r.horas_pendientes > 0 && <span title="Incluye horas sin liquidar (estimado)" style={{ color: '#f57f17' }}> *</span>}
-                    </td>
-                    <td style={celda}>{r.horas_totales.toFixed(1)} h</td>
-                    <td style={{ ...celda, fontFamily: 'monospace', fontSize: '12px', color: '#999' }}>
-                      {porCliente
-                        ? `${r.dibujantes.size} dibujante${r.dibujantes.size !== 1 ? 's' : ''}`
-                        : `× ${fmt(tarifaEfectiva(r.costo_horas, r.horas_totales))}/h`}
-                    </td>
-                    <td style={{ ...celda, fontSize: '12px', color: '#0d47a1' }}>{r.monotributo > 0 ? `+ monotributo ${fmt(r.monotributo)}` : ''}</td>
-                    <td style={{ ...celda, textAlign: 'right', fontWeight: 500 }}>{fmt(r.costo_total)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <EncabezadoGrupo abierto={abierto(id)} onAlternar={() => alternar(id)} nombre={g.nombre} sub={g.sub} horas={g.horas} costo={g.costo} />
+            {abierto(id) && (
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
+                <tbody>
+                  {Object.entries(g.items).sort(([, a], [, b]) => alfa(a.etiqueta, b.etiqueta)).map(([k, r]) => {
+                    const claveProy = `${id}-${k}`;
+                    const ver = porCliente && proyAbierto(claveProy);
+                    return [
+                      <tr key={k} onClick={porCliente ? () => alternarProy(claveProy) : undefined}
+                        style={{ borderBottom: '1px solid #e0e0e0', cursor: porCliente ? 'pointer' : 'default' }}>
+                        <td style={{ ...celda, paddingLeft: '44px', color: '#666' }}>
+                          {porCliente && <span style={{ marginLeft: '-20px', marginRight: '6px' }}><Flecha abierta={ver} /></span>}
+                          {r.etiqueta}{marcaPendiente(r.horas_pendientes)}
+                        </td>
+                        <td style={celda}>{r.horas_totales.toFixed(1)} h</td>
+                        <td style={{ ...celda, fontFamily: 'monospace', fontSize: '12px', color: '#999' }}>
+                          {porCliente
+                            ? `${r.filas.length} dibujante${r.filas.length !== 1 ? 's' : ''}`
+                            : `× ${fmt(tarifaEfectiva(r.costo_horas, r.horas_totales))}/h`}
+                        </td>
+                        {celdasMonto(r)}
+                      </tr>,
+                      ...(ver ? r.filas.slice().sort((a, b) => alfa(a.dibujante_nombre, b.dibujante_nombre)).map(f => (
+                        <tr key={`${k}-${f.dibujante_id}`} style={{ borderBottom: '1px solid #f0f0f0', background: '#fcfcfd', fontSize: '12px' }}>
+                          <td style={{ ...celda, paddingLeft: '68px', color: '#888' }}>{f.dibujante_nombre}{marcaPendiente(f.horas_pendientes)}</td>
+                          <td style={{ ...celda, color: '#555' }}>{Number(f.horas_totales).toFixed(1)} h</td>
+                          <td style={{ ...celda, fontFamily: 'monospace', fontSize: '11px', color: '#999' }}>× {fmt(tarifaEfectiva(f.costo_horas, f.horas_totales))}/h</td>
+                          <td style={{ ...celda, fontSize: '11px', color: '#0d47a1' }}>{Number(f.monotributo) > 0 ? `+ monotributo ${fmt(f.monotributo)}` : ''}</td>
+                          <td style={{ ...celda, textAlign: 'right', color: '#555' }}>{fmt(f.costo_total)}</td>
+                        </tr>
+                      )) : []),
+                    ];
+                  })}
+                </tbody>
+              </table>
+            )}
           </div>
         ))}
-        <BarraTotal horas={t.horas} costo={t.costoTotal} />
-        {t.horasPendientes > 0 && (
-          <p style={{ margin: 0, fontSize: '12px', color: '#666' }}>
-            <span style={{ color: '#f57f17' }}>*</span> Incluye horas sin liquidar, valuadas a la tarifa actual del dibujante más su monotributo mensual actual repartido por horas (estimado hasta que se liquiden).
-          </p>
-        )}
+        <PieResumen resumen={resumen} />
       </div>
     </div>
   );
@@ -375,6 +428,11 @@ export default function Horas() {
   const [dibujantesSel, setDibujantesSel] = useState(() => new Set());
   const [proyectosSel, setProyectosSel] = useState(() => new Set());
   const [vista, setVista] = useState('resumen');
+  // Detalle de los grupos (Por dibujante / proyecto / cliente): visible u oculto para todos
+  const [detalle, setDetalle] = useState(true);
+  // Cada grupo (y cada proyecto, en Por cliente) se puede abrir o cerrar por separado
+  const [grupoAbierto, alternarGrupo] = useDesplegables(detalle, vista);
+  const [proyAbierto, alternarProy] = useDesplegables(false, `${vista}-${detalle}`);
 
   const filtrosEfectivos = (() => {
     const base = {
@@ -438,6 +496,18 @@ export default function Horas() {
     Object.entries(filtrosEfectivos).forEach(([k, v]) => { if (v) params.set(k, v); });
     // En las vistas "Por proyecto" y "Por cliente" se exporta agrupado igual
     if (vista === 'proyecto' || vista === 'cliente') params.set('agrupar', vista);
+    // El PDF sale igual a la pantalla: qué grupos están abiertos y, en Por cliente,
+    // qué proyectos muestran sus dibujantes. En Detalle, la lista de registros.
+    if (['resumen', 'proyecto', 'cliente'].includes(vista)) {
+      const modo = vista === 'resumen' ? 'dibujante' : vista;
+      const claves = [...new Set(resumen.map(r => claveGrupo(r, modo)))];
+      params.set('abiertos', claves.filter(grupoAbierto).join(','));
+      if (vista === 'cliente') {
+        const proy = [...new Set(resumen.map(r => `${claveGrupo(r, 'cliente')}-${r.proyecto_id}`))];
+        params.set('proy', proy.filter(proyAbierto).join(','));
+      }
+    }
+    if (vista === 'detalle') params.set('vista', 'detalle');
     const token = getAccessToken();
     if (token) params.set('token', token);
     window.open(`${BASE}/horas/exportar/${formato}?${params}`, '_blank');
@@ -494,7 +564,15 @@ export default function Horas() {
           <Boton variante="texto" onClick={limpiarFiltros}>Limpiar</Boton>
         )}
 
-        <div style={{ marginLeft: 'auto', display: 'flex', gap: '4px' }}>
+        <div style={{ marginLeft: 'auto', display: 'flex', gap: '4px', alignItems: 'center' }}>
+          {['resumen', 'proyecto', 'cliente'].includes(vista) && (
+            <button onClick={() => setDetalle(d => !d)} title={detalle ? 'Ocultar el detalle de todos los grupos' : 'Mostrar el detalle de todos los grupos'} style={{
+              padding: '6px 12px', fontSize: '13px', borderRadius: '20px', border: '1px dashed #b0b0b0',
+              background: 'transparent', color: '#555', cursor: 'pointer', fontFamily: 'inherit', marginRight: '8px',
+            }}>
+              {detalle ? '▾ Ocultar detalle' : '▸ Mostrar detalle'}
+            </button>
+          )}
           {['resumen', 'proyecto', 'cliente', 'detalle', 'liquidar', 'liquidaciones'].map(v => (
             <button key={v} onClick={() => setVista(v)} style={{
               padding: '6px 14px', fontSize: '13px', borderRadius: '20px', border: '1px solid',
@@ -513,8 +591,11 @@ export default function Horas() {
 
       {vista === 'liquidaciones' ? <LiquidacionesDibujantes filtros={filtrosEfectivos} />
       : cargando ? <p style={{ color: '#666', fontSize: '14px' }}>Cargando…</p>
-      : vista === 'resumen' ? <TablaResumen resumen={resumen} />
-      : vista === 'proyecto' || vista === 'cliente' ? <TablaAgrupada resumen={resumen} modo={vista} />
+      : vista === 'resumen' ? <TablaResumen resumen={resumen} abierto={grupoAbierto} alternar={alternarGrupo} />
+      : vista === 'proyecto' || vista === 'cliente' ? (
+        <TablaAgrupada resumen={resumen} modo={vista} abierto={grupoAbierto} alternar={alternarGrupo}
+          proyAbierto={proyAbierto} alternarProy={alternarProy} />
+      )
       : vista === 'liquidar' ? (
         <div style={{ background: '#fff', border: '1px solid #e0e0e0', borderRadius: '12px', padding: '24px' }}>
           <PanelLiquidacion
