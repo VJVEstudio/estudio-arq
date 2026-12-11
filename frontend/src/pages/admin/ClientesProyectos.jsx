@@ -75,6 +75,9 @@ function FormCliente({ inicial = {}, onGuardar, onCancelar, guardando }) {
 }
 
 // ── Formulario de proyecto ─────────────────────────────────────────────────────
+// Horas de dibujo por m² que se usan si el proyecto no tiene un valor propio
+const HORAS_POR_M2 = 1.75;
+
 function FormProyecto({ inicial = {}, clienteId, onGuardar, onCancelar, guardando }) {
   const [form, setForm] = useState({
     nombre:                inicial.nombre               || '',
@@ -83,7 +86,12 @@ function FormProyecto({ inicial = {}, clienteId, onGuardar, onCancelar, guardand
     fecha_inicio:          inicial.fecha_inicio         || new Date().toISOString().split('T')[0],
     fecha_cierre_estimada: inicial.fecha_cierre_estimada || '',
     notas_internas:        inicial.notas_internas       || '',
+    superficie:            inicial.superficie != null ? String(Number(inicial.superficie)) : '',
+    // Viene precargado con 1,75 h/m² y se puede cambiar en cada proyecto
+    horas_por_m2:          inicial.horas_por_m2 != null ? String(Number(inicial.horas_por_m2)) : String(HORAS_POR_M2),
   });
+  // Horas de dibujo estimadas: superficie × horas por m² (1,75 si no se carga otro valor)
+  const horasEstimadas = Number(form.superficie || 0) * Number(form.horas_por_m2 || HORAS_POR_M2);
   const [errores, setErrores] = useState({});
   const set = (k) => (e) => setForm(p => ({ ...p, [k]: e.target.value }));
 
@@ -122,6 +130,17 @@ function FormProyecto({ inicial = {}, clienteId, onGuardar, onCancelar, guardand
           <Input type="date" value={form.fecha_cierre_estimada} onChange={set('fecha_cierre_estimada')} />
         </Campo>
       </div>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '16px', alignItems: 'end' }}>
+        <Campo label="Superficie (m²)">
+          <Input type="number" min="0" step="0.01" value={form.superficie} onChange={set('superficie')} placeholder="Ej: 3000" />
+        </Campo>
+        <Campo label="Horas de dibujo por m²">
+          <Input type="number" min="0" step="0.01" value={form.horas_por_m2} onChange={set('horas_por_m2')} placeholder={String(HORAS_POR_M2).replace('.', ',')} />
+        </Campo>
+        <p style={{ margin: '0 0 26px', fontSize: '13px', color: '#666' }}>
+          {horasEstimadas > 0 ? <>Horas estimadas: <strong>{Math.round(horasEstimadas).toLocaleString('es-AR')} h</strong></> : 'Cargá la superficie para estimar las horas'}
+        </p>
+      </div>
       <Campo label="Notas internas">
         <Textarea value={form.notas_internas} onChange={set('notas_internas')} placeholder="Información confidencial del equipo…" />
       </Campo>
@@ -158,7 +177,10 @@ function FilaProyecto({ proyecto, onEditar, onCambiarEstado }) {
       </div>
       <div style={{ display: 'flex', gap: '16px', alignItems: 'center', fontSize: '13px', color: '#666' }}>
         <span>Inicio: {fmtF(proyecto.fecha_inicio)}</span>
-        <span>{Number(proyecto.horas_totales || 0).toFixed(1)}h</span>
+        <span title={proyecto.superficie ? `${Number(proyecto.superficie).toLocaleString('es-AR')} m² × ${String(proyecto.horas_por_m2 ?? HORAS_POR_M2).replace('.', ',')} h/m²` : undefined}>
+          {Number(proyecto.horas_totales || 0).toFixed(1)}h
+          {proyecto.superficie ? ` de ${Math.round(Number(proyecto.superficie) * Number(proyecto.horas_por_m2 ?? HORAS_POR_M2)).toLocaleString('es-AR')}h est.` : ''}
+        </span>
         <Boton variante="secundario" style={{ padding: '4px 10px', fontSize: '12px' }} onClick={() => navigate(`/admin/honorarios/${proyecto.id}`)}>
           Honorarios
         </Boton>

@@ -19,6 +19,9 @@ function periodo(req) {
   };
 }
 
+// Horas de dibujo estimadas por m² cuando el proyecto no tiene un valor propio
+const HORAS_POR_M2_DEFECTO = 1.75;
+
 router.get('/proyecto/:id', async (req, res) => {
   const { id } = req.params;
   const per = periodo(req);
@@ -92,9 +95,22 @@ router.get('/proyecto/:id', async (req, res) => {
     resultadoTotalConvertido -= Number(e.monto) * Number(e.cotizacion_dolar || cotizacionActual);
   });
 
+  // Estimación de horas: superficie × horas por m² (1,75 por defecto), contra todas las horas
+  // cargadas en el proyecto (sin importar el período elegido)
+  const { rows: [{ total: horasProyecto }] } = await query(
+    `SELECT COALESCE(SUM(horas), 0)::float AS total FROM horas_dibujantes WHERE proyecto_id = $1`, [id]);
+  const superficie = proyecto.superficie == null ? null : Number(proyecto.superficie);
+  const horasPorM2 = proyecto.horas_por_m2 == null ? HORAS_POR_M2_DEFECTO : Number(proyecto.horas_por_m2);
+  const horasEstimadas = superficie ? superficie * horasPorM2 : null;
+
   res.json({
     proyecto, ingresos, egresos, horas,
     periodo: { desde: per.desde, hasta: per.hasta },
+    estimacion: {
+      superficie, horas_por_m2: horasPorM2, horas_estimadas: horasEstimadas,
+      horas_cargadas: horasProyecto,
+      horas_restantes: horasEstimadas == null ? null : horasEstimadas - horasProyecto,
+    },
     totales: {
       ARS: { ingresos: totales.ARS.ingresos, egresos: totales.ARS.egresos, resultado: totales.ARS.ingresos - totales.ARS.egresos },
       USD: { ingresos: totales.USD.ingresos, egresos: totales.USD.egresos, resultado: totales.USD.ingresos - totales.USD.egresos },
@@ -381,6 +397,22 @@ router.get('/proyecto/:id/pdf', async (req, res) => {
     .text('Dólares convertidos a la cotización del día de cada registro.', margen + 16, yLinea + 18, { width: ancho - 32 });
   doc.y = yRes + (hayUSD ? 122 : 106);
   doc.moveDown(0.5);
+
+  // Horas de dibujo: cargadas en todo el proyecto contra las estimadas por superficie
+  if (proyecto.superficie != null && Number(proyecto.superficie) > 0) {
+    const { rows: [{ total: horasProyecto }] } = await query(
+      `SELECT COALESCE(SUM(horas), 0)::float AS total FROM horas_dibujantes WHERE proyecto_id = $1`, [proyecto.id]);
+    const porM2 = proyecto.horas_por_m2 == null ? HORAS_POR_M2_DEFECTO : Number(proyecto.horas_por_m2);
+    const estimadas = Number(proyecto.superficie) * porM2;
+    const resto = estimadas - horasProyecto;
+    const h = (n) => `${Number(n).toLocaleString('es-AR', { maximumFractionDigits: 1 })} h`;
+    doc.fontSize(10).font('Helvetica-Bold').fillColor('#1a2744')
+      .text(`Horas de dibujo (todo el proyecto): ${h(horasProyecto)} cargadas de ${h(estimadas)} estimadas — `, margen, doc.y, { continued: true })
+      .fillColor(resto < 0 ? '#b71c1c' : '#1b5e20').text(resto < 0 ? `excedidas en ${h(-resto)}` : `quedan ${h(resto)}`);
+    doc.fontSize(8).font('Helvetica').fillColor('#999')
+      .text(`${Number(proyecto.superficie).toLocaleString('es-AR')} m2 × ${porM2.toLocaleString('es-AR')} h/m2`, margen, doc.y);
+    doc.moveDown(0.8);
+  }
 
   // Sección helper
   const dibujarSeccion = (titulo, filas, columnas) => {
