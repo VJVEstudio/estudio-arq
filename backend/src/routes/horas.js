@@ -510,14 +510,30 @@ router.get('/exportar/pdf', auth.soloAdmin, async (req, res) => {
   doc.end();
 });
 
+// Destinatario de la liquidación: el que tiene el nombre del dibujante (sin importar
+// mayúsculas ni acentos); si no existe, se crea.
+const normalizarNombre = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+async function destinatarioDelDibujante(client, dibujanteId) {
+  const { rows: [dib] } = await client.query(`SELECT nombre FROM dibujantes WHERE id = $1`, [dibujanteId]);
+  if (!dib) return null;
+  const { rows } = await client.query(`SELECT id, nombre FROM destinatarios`);
+  const igual = rows.find(d => normalizarNombre(d.nombre) === normalizarNombre(dib.nombre));
+  if (igual) return igual.id;
+  const { rows: [nuevo] } = await client.query(
+    `INSERT INTO destinatarios (nombre, tipo) VALUES ($1, 'otro') RETURNING id`, [dib.nombre.trim()]);
+  return nuevo.id;
+}
+
 router.post('/liquidar', auth.soloAdmin, async (req, res) => {
-  const { dibujante_id, mes, anio, destinatario_id, pagado_por_estudio, socio_id } = req.body;
+  const { dibujante_id, mes, anio, pagado_por_estudio, socio_id } = req.body;
+  let { destinatario_id } = req.body;
   if (!dibujante_id || !mes || !anio) {
     return res.status(400).json({ error: 'dibujante_id, mes y anio son obligatorios' });
   }
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    if (!destinatario_id) destinatario_id = await destinatarioDelDibujante(client, dibujante_id);
 
     const { rows: horas } = await client.query(`
       SELECT id, horas, costo_total, proyecto_id, fecha FROM horas_dibujantes
