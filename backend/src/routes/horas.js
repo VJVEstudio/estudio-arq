@@ -254,6 +254,7 @@ router.get('/exportar/pdf', auth.soloAdmin, async (req, res) => {
   const modo = ['proyecto', 'cliente'].includes(req.query.agrupar) ? req.query.agrupar : 'dibujante';
   const porProyecto = modo === 'proyecto';
   const porCliente = modo === 'cliente';
+  const conDetalle = req.query.detalle !== '0';
   const porGrupo = {};
   rows.forEach(r => {
     const clave = porCliente ? (r.cliente_id ?? 'sin') : porProyecto ? r.proyecto_id : r.dibujante_id;
@@ -358,7 +359,8 @@ router.get('/exportar/pdf', auth.soloAdmin, async (req, res) => {
 
     let y = yInicio + 24;
 
-    g.proyectos.forEach((p, idx) => {
+    // Con detalle=0 solo van los encabezados de cada grupo (como con el detalle oculto en pantalla)
+    (conDetalle ? g.proyectos : []).forEach((p, idx) => {
       if (y > 750) { doc.addPage(); y = 40; }
       if (idx % 2 === 0) doc.rect(40, y, anchoPagina, 16).fill('#ffffff');
       doc.fillColor('#666').fontSize(9);
@@ -380,7 +382,7 @@ router.get('/exportar/pdf', auth.soloAdmin, async (req, res) => {
     });
 
     // Monotributo: de las liquidaciones, o estimado si hay horas sin liquidar
-    if (modo === 'dibujante' && g.monotributo > 0) {
+    if (conDetalle && modo === 'dibujante' && g.monotributo > 0) {
       if (y > 750) { doc.addPage(); y = 40; }
       doc.rect(40, y, anchoPagina, 16).fill('#f0f4ff');
       doc.fillColor('#0d47a1').fontSize(9).font('Helvetica-Oblique');
