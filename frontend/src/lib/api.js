@@ -77,9 +77,15 @@ export const del   = (url)       => api(url, { method: 'DELETE' });
 // Envía un FormData (por ejemplo, un mensaje con fotos)
 export const enviarForm = (url, formData) => api(url, { method: 'POST', body: formData });
 
-// Pide un archivo con POST (por ejemplo, un PDF armado con lo que hay en pantalla) y lo descarga
+// Pide un archivo (por ejemplo, un PDF) con la sesión actual y lo descarga
 export async function descargarPost(url, body, nombre) {
-  const res = await api(url, { method: 'POST', body, crudo: true });
+  return descargar(url, { method: 'POST', body }, nombre);
+}
+export async function descargarGet(url, nombre) {
+  return descargar(url, { method: 'GET' }, nombre);
+}
+async function descargar(url, opciones, nombre) {
+  const res = await api(url, { ...opciones, crudo: true });
   const blob = await res.blob();
   const enlace = document.createElement('a');
   enlace.href = URL.createObjectURL(blob);

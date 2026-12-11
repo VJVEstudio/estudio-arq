@@ -1,0 +1,382 @@
+import { useState, useEffect, useCallback } from 'react';
+import { get, post, put, del, descargarGet } from '../../lib/api';
+import { Modal, AlertaError, Boton, Campo, Input, Select } from '../../components/ui';
+import { AZUL } from './comunes';
+
+// Pestaña "Honorarios" de un proyecto (solo administradores): contratos de honorarios
+// (superficie × valor por m², repartido en fases) y certificados de avance.
+
+export const ESTADOS_CONTRATO = {
+  contratado: { label: 'Contratado', bg: '#e8f5e9', color: '#1b5e20' },
+  a_aprobar: { label: 'A aprobar', bg: '#fff8e1', color: '#8a6d00' },
+  finalizado: { label: 'Finalizado', bg: '#eceff1', color: '#455a64' },
+};
+export const fmtMon = (n, moneda = 'USD') =>
+  `${moneda === 'USD' ? 'US$' : '$'} ${Number(n || 0).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+export const fmtPct = (n) => `${Number(n || 0).toLocaleString('es-AR', { maximumFractionDigits: 2 })}%`;
+const fmtF = (f) => (f ? String(f).slice(0, 10).split('-').reverse().join('/') : '—');
+const hoy = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Cordoba' });
+
+const caja = { background: '#fff', border: '1px solid #e0e0e0', borderRadius: 10 };
+const th = { textAlign: 'left', fontWeight: 500, fontSize: 11, color: '#6b6b6b', textTransform: 'uppercase', padding: '6px 10px', borderBottom: '1px solid #ececec', whiteSpace: 'nowrap' };
+const td = { padding: '6px 10px', fontSize: 13, borderBottom: '1px solid #f1f1f1', whiteSpace: 'nowrap' };
+const der = { textAlign: 'right' };
+
+export function BadgeContrato({ estado }) {
+  const e = ESTADOS_CONTRATO[estado] || ESTADOS_CONTRATO.contratado;
+  return <span style={{ background: e.bg, color: e.color, fontSize: 11, padding: '2px 8px', borderRadius: 10, fontWeight: 500 }}>{e.label}</span>;
+}
+
+export function BarraAvance({ pct, ancho = 80 }) {
+  const v = Math.max(0, Math.min(100, Number(pct || 0)));
+  return (
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+      <span style={{ width: ancho, height: 6, background: '#eceff1', borderRadius: 3, overflow: 'hidden', display: 'inline-block' }}>
+        <span style={{ width: `${v}%`, height: '100%', background: v >= 100 ? '#2e7d32' : AZUL, display: 'block' }} />
+      </span>
+      <span style={{ fontSize: 12, color: '#555' }}>{fmtPct(pct)}</span>
+    </span>
+  );
+}
+
+// ── Alta / edición de un contrato ──────────────────────────────────────────────
+function ModalContrato({ proyecto, contrato, fasesDefecto, onCerrar, onGuardado }) {
+  const [d, setD] = useState(() => contrato
+    ? { nombre: contrato.nombre, estado: contrato.estado, moneda: contrato.moneda, superficie: String(contrato.superficie), valor_m2: String(contrato.valor_m2), notas: contrato.notas || '',
+        fases: contrato.fases.map(f => ({ id: f.id, nombre: f.nombre, porcentaje: String(f.porcentaje) })) }
+    : { nombre: '', estado: 'contratado', moneda: 'USD', superficie: '', valor_m2: '', notas: '',
+        fases: (fasesDefecto || []).map(([nombre, porcentaje]) => ({ nombre, porcentaje: String(porcentaje) })) });
+  const [guardando, setGuardando] = useState(false);
+  const [error, setError] = useState('');
+  const total = Number(d.superficie || 0) * Number(d.valor_m2 || 0);
+  const suma = d.fases.reduce((s, f) => s + Number(f.porcentaje || 0), 0);
+  const cambiarFase = (i, campo, v) => setD(x => ({ ...x, fases: x.fases.map((f, j) => (j === i ? { ...f, [campo]: v } : f)) }));
+
+  const guardar = async () => {
+    setGuardando(true); setError('');
+    try {
+      const body = { ...d, proyecto_id: proyecto.id };
+      if (contrato) await put(`/honorarios/contratos/${contrato.id}`, body);
+      else await post('/honorarios/contratos', body);
+      onGuardado();
+    } catch (err) { setError(err.message); setGuardando(false); }
+  };
+
+  return (
+    <Modal titulo={contrato ? `Editar contrato — ${contrato.nombre}` : 'Nuevo contrato de honorarios'} onCerrar={onCerrar} ancho={640}>
+      <AlertaError mensaje={error} onCerrar={() => setError('')} />
+      <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr', gap: 12 }}>
+        <Campo label="Nombre *"><Input value={d.nombre} placeholder="Contrato original 3.000 m²" onChange={e => setD({ ...d, nombre: e.target.value })} /></Campo>
+        <Campo label="Estado">
+          <Select value={d.estado} onChange={e => setD({ ...d, estado: e.target.value })}>
+            {Object.entries(ESTADOS_CONTRATO).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+          </Select>
+        </Campo>
+        <Campo label="Moneda">
+          <Select value={d.moneda} onChange={e => setD({ ...d, moneda: e.target.value })}>
+            <option value="USD">Dólares</option><option value="ARS">Pesos</option>
+          </Select>
+        </Campo>
+      </div>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 12, alignItems: 'end' }}>
+        <Campo label="Superficie (m²)"><Input type="number" min="0" value={d.superficie} onChange={e => setD({ ...d, superficie: e.target.value })} /></Campo>
+        <Campo label={`Valor por m² (${d.moneda === 'USD' ? 'US$' : '$'})`}><Input type="number" min="0" step="0.01" value={d.valor_m2} onChange={e => setD({ ...d, valor_m2: e.target.value })} /></Campo>
+        <div style={{ marginBottom: 16, fontSize: 14 }}>Honorarios: <strong>{fmtMon(total, d.moneda)}</strong></div>
+      </div>
+
+      <p style={{ margin: '0 0 6px', fontSize: 13, fontWeight: 500 }}>Fases</p>
+      <table style={{ width: '100%', borderCollapse: 'collapse', marginBottom: 6 }}>
+        <thead><tr><th style={th}>Fase</th><th style={{ ...th, ...der, width: 80 }}>%</th><th style={{ ...th, ...der, width: 130 }}>Monto</th><th style={{ ...th, width: 24 }} /></tr></thead>
+        <tbody>
+          {d.fases.map((f, i) => (
+            <tr key={f.id || i}>
+              <td style={{ padding: '3px 4px' }}><Input value={f.nombre} onChange={e => cambiarFase(i, 'nombre', e.target.value)} style={{ padding: '6px 8px', fontSize: 13 }} /></td>
+              <td style={{ padding: '3px 4px' }}><Input type="number" min="0" step="0.01" value={f.porcentaje} onChange={e => cambiarFase(i, 'porcentaje', e.target.value)} style={{ padding: '6px 8px', fontSize: 13, textAlign: 'right' }} /></td>
+              <td style={{ ...td, ...der, borderBottom: 'none' }}>{fmtMon(total * Number(f.porcentaje || 0) / 100, d.moneda)}</td>
+              <td><button type="button" title="Quitar fase" onClick={() => setD(x => ({ ...x, fases: x.fases.filter((_, j) => j !== i) }))}
+                style={{ border: 'none', background: 'none', color: '#b71c1c', cursor: 'pointer', fontSize: 14 }}>✕</button></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 13, marginBottom: 14 }}>
+        <Boton variante="texto" onClick={() => setD(x => ({ ...x, fases: [...x.fases, { nombre: '', porcentaje: '' }] }))}>+ Agregar fase</Boton>
+        <span style={{ color: Math.abs(suma - 100) < 0.001 ? '#1b5e20' : '#b71c1c' }}>
+          Suma de fases: <strong>{fmtPct(suma)}</strong>{Math.abs(suma - 100) >= 0.001 && ' (no suma 100%)'}
+        </span>
+      </div>
+      <Campo label="Notas"><Input value={d.notas} onChange={e => setD({ ...d, notas: e.target.value })} /></Campo>
+      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+        <Boton variante="secundario" onClick={onCerrar}>Cancelar</Boton>
+        <Boton onClick={guardar} disabled={guardando}>{guardando ? 'Guardando…' : 'Guardar'}</Boton>
+      </div>
+    </Modal>
+  );
+}
+
+// ── Certificado: nuevo, ver o corregir ─────────────────────────────────────────
+function ModalCertificado({ contrato, certificado, onCerrar, onGuardado }) {
+  // Para un certificado nuevo, lo "anterior" es todo lo certificado hasta ahora;
+  // para uno existente, lo que había antes de él.
+  const anteriorDe = (faseId) => {
+    if (certificado) return certificado.filas.find(f => f.fase_id === faseId)?.pct_anterior || 0;
+    return contrato.fases.find(f => f.id === faseId)?.pct_certificado || 0;
+  };
+  const [fecha, setFecha] = useState(certificado?.fecha || hoy());
+  const [notas, setNotas] = useState(certificado?.notas || '');
+  const [actual, setActual] = useState(() => Object.fromEntries(contrato.fases.map(f => [
+    f.id, certificado ? String(certificado.filas.find(x => x.fase_id === f.id)?.pct_actual || '') : '',
+  ])));
+  const [guardando, setGuardando] = useState(false);
+  const [error, setError] = useState('');
+
+  const filas = contrato.fases.map(f => {
+    const ant = anteriorDe(f.id);
+    const act = Number(actual[f.id] || 0);
+    return { ...f, ant, act, acum: ant + act, montoAct: f.monto * act / 100, montoAcum: f.monto * (ant + act) / 100 };
+  });
+  const totalActual = filas.reduce((s, f) => s + f.montoAct, 0);
+  const totalAcum = filas.reduce((s, f) => s + f.montoAcum, 0);
+  // Un certificado posterior también suma: avisar si corregir este pasa una fase del 100%
+  const posteriores = certificado
+    ? contrato.certificados.filter(c => c.numero > certificado.numero)
+    : [];
+  const despues = (faseId) => posteriores.reduce((s, c) => s + (c.filas.find(f => f.fase_id === faseId)?.pct_actual || 0), 0);
+  const pasados = filas.filter(f => f.acum + despues(f.id) > 100.0001);
+
+  const guardar = async () => {
+    setGuardando(true); setError('');
+    try {
+      const avances = Object.fromEntries(Object.entries(actual).map(([k, v]) => [k, Number(v || 0)]));
+      if (certificado) await put(`/honorarios/certificados/${certificado.id}`, { fecha, notas, avances });
+      else await post(`/honorarios/contratos/${contrato.id}/certificados`, { fecha, notas, avances });
+      onGuardado();
+    } catch (err) { setError(err.message); setGuardando(false); }
+  };
+  const pdf = async () => {
+    try { await descargarGet(`/honorarios/certificados/${certificado.id}/pdf`, `Certificado_${certificado.numero}_${contrato.nombre}.pdf`); }
+    catch (err) { setError(err.message); }
+  };
+
+  const numero = certificado ? certificado.numero : (contrato.certificados.at(-1)?.numero || 0) + 1;
+  const m = (n) => fmtMon(n, contrato.moneda);
+  return (
+    <Modal titulo={`${contrato.nombre} — Certificado N° ${numero}${certificado ? '' : ' (nuevo)'}`} onCerrar={onCerrar} ancho={1080}>
+      <AlertaError mensaje={error} onCerrar={() => setError('')} />
+      <div style={{ display: 'flex', gap: 12, alignItems: 'end', marginBottom: 6 }}>
+        <div style={{ width: 170 }}><Campo label="Fecha"><Input type="date" value={fecha} onChange={e => setFecha(e.target.value)} /></Campo></div>
+        <div style={{ flex: 1 }}><Campo label="Notas (salen en el PDF)"><Input value={notas} onChange={e => setNotas(e.target.value)} /></Campo></div>
+      </div>
+      <p style={{ margin: '0 0 8px', fontSize: 12, color: '#666' }}>Cargá el <strong>% actual</strong> de cada fase (el avance de este certificado, no el acumulado).</p>
+      <div style={{ overflowX: 'auto' }}>
+        <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+          <thead>
+            <tr>
+              <th style={th}>Fase</th><th style={{ ...th, ...der }}>Monto fase</th>
+              <th style={{ ...th, ...der }}>% ant.</th><th style={{ ...th, ...der, width: 90 }}>% actual</th><th style={{ ...th, ...der }}>% acum.</th>
+              <th style={{ ...th, ...der }}>Actual</th><th style={{ ...th, ...der }}>Acumulado</th><th style={{ ...th, ...der }}>Saldo</th>
+            </tr>
+          </thead>
+          <tbody>
+            {filas.map(f => {
+              const exceso = f.acum + despues(f.id) > 100.0001;
+              return (
+                <tr key={f.id}>
+                  <td style={td}>{f.nombre} <span style={{ color: '#999', fontSize: 11 }}>({fmtPct(f.porcentaje)})</span></td>
+                  <td style={{ ...td, ...der }}>{m(f.monto)}</td>
+                  <td style={{ ...td, ...der, color: '#777' }}>{fmtPct(f.ant)}</td>
+                  <td style={{ ...td, padding: '3px 6px' }}>
+                    <Input type="number" min="0" max="100" step="0.01" value={actual[f.id]} placeholder="0"
+                      onChange={e => setActual(a => ({ ...a, [f.id]: e.target.value }))}
+                      style={{ padding: '5px 8px', fontSize: 13, textAlign: 'right', background: '#fffde7', borderColor: exceso ? '#b71c1c' : '#d0d0d0' }} />
+                  </td>
+                  <td style={{ ...td, ...der, fontWeight: 500, color: exceso ? '#b71c1c' : undefined }}>{fmtPct(f.acum)}</td>
+                  <td style={{ ...td, ...der, fontWeight: 500 }}>{m(f.montoAct)}</td>
+                  <td style={{ ...td, ...der }}>{m(f.montoAcum)}</td>
+                  <td style={{ ...td, ...der, color: '#777' }}>{m(f.monto - f.montoAcum)}</td>
+                </tr>
+              );
+            })}
+            <tr style={{ background: '#f7f8fa', fontWeight: 600 }}>
+              <td style={td}>TOTAL</td><td style={{ ...td, ...der }}>{m(contrato.total)}</td>
+              <td colSpan={3} /><td style={{ ...td, ...der }}>{m(totalActual)}</td>
+              <td style={{ ...td, ...der }}>{m(totalAcum)}</td><td style={{ ...td, ...der }}>{m(contrato.total - totalAcum)}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      {pasados.length > 0 && <p style={{ color: '#b71c1c', fontSize: 12, margin: '8px 0 0' }}>⚠ Hay fases por encima del 100%.</p>}
+      {posteriores.length > 0 && (
+        <p style={{ color: '#8a6d00', fontSize: 12, margin: '8px 0 0' }}>
+          Después de este hay {posteriores.length} certificado{posteriores.length > 1 ? 's' : ''}: si lo corregís, cambia lo «anterior» de los que siguen.
+        </p>
+      )}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 16, gap: 10, flexWrap: 'wrap' }}>
+        <div style={{ background: AZUL, color: '#fff', borderRadius: 8, padding: '8px 14px', fontSize: 14 }}>
+          A facturar en este certificado: <strong>{m(totalActual)}</strong> <span style={{ fontSize: 11, opacity: 0.8 }}>+ IVA si corresponde</span>
+        </div>
+        <div style={{ display: 'flex', gap: 10 }}>
+          {certificado && <Boton variante="secundario" onClick={pdf}>⬇ PDF</Boton>}
+          <Boton variante="secundario" onClick={onCerrar}>Cerrar</Boton>
+          <Boton onClick={guardar} disabled={guardando || totalActual <= 0}>{guardando ? 'Guardando…' : certificado ? 'Guardar cambios' : 'Crear certificado'}</Boton>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+// ── Pestaña ────────────────────────────────────────────────────────────────────
+export default function HonorariosProyecto({ proyecto }) {
+  const [datos, setDatos] = useState({ contratos: [], fases_defecto: [] });
+  const [cargando, setCargando] = useState(true);
+  const [error, setError] = useState('');
+  const [modal, setModal] = useState(null); // { tipo: 'contrato'|'cert', contrato?, certificado? }
+  const [abiertos, setAbiertos] = useState({});
+
+  const cargar = useCallback(async () => {
+    try { setDatos(await get(`/honorarios?proyecto_id=${proyecto.id}`)); }
+    catch (err) { setError(err.message); }
+    finally { setCargando(false); }
+  }, [proyecto.id]);
+  useEffect(() => { cargar(); }, [cargar]);
+
+  const cerrarYRecargar = () => { setModal(null); cargar(); };
+  const borrarContrato = async (c) => {
+    if (!window.confirm(`¿Borrar el contrato «${c.nombre}»?`)) return;
+    try { await del(`/honorarios/contratos/${c.id}`); cargar(); } catch (err) { setError(err.message); }
+  };
+  const borrarCert = async (c, x) => {
+    if (!window.confirm(`¿Borrar el certificado N° ${x.numero} de «${c.nombre}»?`)) return;
+    try { await del(`/honorarios/certificados/${x.id}`); cargar(); } catch (err) { setError(err.message); }
+  };
+  const pdf = async (c, x) => {
+    try { await descargarGet(`/honorarios/certificados/${x.id}/pdf`, `Certificado_${x.numero}_${c.nombre}.pdf`); }
+    catch (err) { setError(err.message); }
+  };
+
+  const { contratos } = datos;
+  const abierto = (id) => abiertos[id] ?? true;
+  const monedas = [...new Set(contratos.map(c => c.moneda))];
+  const sumar = (k) => contratos.reduce((s, c) => s + Number(c[k] || 0), 0);
+  const supTotal = sumar('superficie');
+
+  if (cargando) return <p style={{ color: '#666', fontSize: 14 }}>Cargando…</p>;
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <AlertaError mensaje={error} onCerrar={() => setError('')} />
+
+      {/* Resumen de todos los contratos del proyecto */}
+      <div style={caja}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '10px 12px' }}>
+          <strong style={{ fontSize: 14 }}>Honorarios del proyecto</strong>
+          <Boton onClick={() => setModal({ tipo: 'contrato' })} style={{ padding: '6px 12px', fontSize: 13 }}>+ Contrato</Boton>
+        </div>
+        {contratos.length === 0 ? (
+          <p style={{ padding: '0 12px 14px', margin: 0, color: '#888', fontSize: 13 }}>
+            Todavía no hay contratos. Cargá el primero con su superficie, valor por m² y fases.
+          </p>
+        ) : (
+          <div style={{ overflowX: 'auto' }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+              <thead><tr>
+                <th style={th}>Contrato</th><th style={th}>Estado</th><th style={{ ...th, ...der }}>Superficie</th><th style={{ ...th, ...der }}>Valor/m²</th>
+                <th style={{ ...th, ...der }}>Honorarios</th><th style={{ ...th, ...der }}>Certificado</th><th style={{ ...th, ...der }}>Saldo</th><th style={th}>Avance</th>
+              </tr></thead>
+              <tbody>
+                {contratos.map(c => (
+                  <tr key={c.id}>
+                    <td style={{ ...td, fontWeight: 500 }}>{c.nombre}</td><td style={td}><BadgeContrato estado={c.estado} /></td>
+                    <td style={{ ...td, ...der }}>{c.superficie.toLocaleString('es-AR')} m²</td><td style={{ ...td, ...der }}>{fmtMon(c.valor_m2, c.moneda)}</td>
+                    <td style={{ ...td, ...der }}>{fmtMon(c.total, c.moneda)}</td><td style={{ ...td, ...der }}>{fmtMon(c.certificado, c.moneda)}</td>
+                    <td style={{ ...td, ...der }}>{fmtMon(c.saldo, c.moneda)}</td><td style={td}><BarraAvance pct={c.avance} /></td>
+                  </tr>
+                ))}
+                {contratos.length > 1 && monedas.length === 1 && (
+                  <tr style={{ background: '#f7f8fa', fontWeight: 600 }}>
+                    <td style={td}>TOTAL</td><td style={td} />
+                    <td style={{ ...td, ...der }}>{supTotal.toLocaleString('es-AR')} m²</td>
+                    <td style={{ ...td, ...der, fontWeight: 400, color: '#666' }} title="Valor por m² promedio">{supTotal ? fmtMon(sumar('total') / supTotal, monedas[0]) : '—'} prom.</td>
+                    <td style={{ ...td, ...der }}>{fmtMon(sumar('total'), monedas[0])}</td><td style={{ ...td, ...der }}>{fmtMon(sumar('certificado'), monedas[0])}</td>
+                    <td style={{ ...td, ...der }}>{fmtMon(sumar('saldo'), monedas[0])}</td>
+                    <td style={td}><BarraAvance pct={sumar('total') ? sumar('certificado') / sumar('total') * 100 : 0} /></td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Cada contrato: fases y certificados */}
+      {contratos.map(c => (
+        <div key={c.id} style={caja}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, padding: '10px 12px', background: '#f8f9fa', borderBottom: abierto(c.id) ? '1px solid #e0e0e0' : 'none', borderRadius: abierto(c.id) ? '10px 10px 0 0' : 10, flexWrap: 'wrap' }}>
+            <div onClick={() => setAbiertos(a => ({ ...a, [c.id]: !abierto(c.id) }))} style={{ display: 'flex', gap: 10, alignItems: 'center', cursor: 'pointer', userSelect: 'none' }}>
+              <span style={{ fontSize: 11, color: '#888', display: 'inline-block', transform: abierto(c.id) ? 'rotate(90deg)' : 'none' }}>▶</span>
+              <strong style={{ fontSize: 14 }}>{c.nombre}</strong><BadgeContrato estado={c.estado} />
+              <span style={{ fontSize: 12, color: '#666' }}>{c.superficie.toLocaleString('es-AR')} m² × {fmtMon(c.valor_m2, c.moneda)} = {fmtMon(c.total, c.moneda)}</span>
+              {Math.abs(c.suma_porcentajes - 100) >= 0.001 && <span style={{ fontSize: 12, color: '#b71c1c' }}>⚠ las fases suman {fmtPct(c.suma_porcentajes)}</span>}
+            </div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <Boton variante="secundario" style={{ padding: '5px 10px', fontSize: 12 }} onClick={() => setModal({ tipo: 'contrato', contrato: c })}>Editar</Boton>
+              {c.certificados.length === 0 && <Boton variante="secundario" style={{ padding: '5px 10px', fontSize: 12, color: '#b71c1c' }} onClick={() => borrarContrato(c)}>Borrar</Boton>}
+              <Boton style={{ padding: '5px 10px', fontSize: 12 }} onClick={() => setModal({ tipo: 'cert', contrato: c })}>+ Certificado</Boton>
+            </div>
+          </div>
+          {abierto(c.id) && (
+            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.6fr) minmax(0, 1fr)', gap: 0 }}>
+              <div style={{ overflowX: 'auto', borderRight: '1px solid #eee' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+                  <thead><tr>
+                    <th style={th}>Fase</th><th style={{ ...th, ...der }}>%</th><th style={{ ...th, ...der }}>Monto</th>
+                    <th style={th}>Avance</th><th style={{ ...th, ...der }}>Certificado</th><th style={{ ...th, ...der }}>Saldo</th>
+                  </tr></thead>
+                  <tbody>
+                    {c.fases.map(f => (
+                      <tr key={f.id}>
+                        <td style={{ ...td, whiteSpace: 'normal' }}>{f.nombre}</td><td style={{ ...td, ...der, color: '#777' }}>{fmtPct(f.porcentaje)}</td>
+                        <td style={{ ...td, ...der }}>{fmtMon(f.monto, c.moneda)}</td><td style={td}><BarraAvance pct={f.pct_certificado} ancho={50} /></td>
+                        <td style={{ ...td, ...der }}>{fmtMon(f.certificado, c.moneda)}</td><td style={{ ...td, ...der, color: '#777' }}>{fmtMon(f.saldo, c.moneda)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div style={{ overflowX: 'auto' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+                  <thead><tr>
+                    <th style={th}>N°</th><th style={th}>Fecha</th><th style={{ ...th, ...der }}>Monto</th><th style={{ ...th, ...der }}>Acumulado</th><th style={th} />
+                  </tr></thead>
+                  <tbody>
+                    {c.certificados.length === 0 && (
+                      <tr><td colSpan={5} style={{ ...td, color: '#999', textAlign: 'center', padding: 16 }}>Sin certificados</td></tr>
+                    )}
+                    {[...c.certificados].reverse().map((x, i) => (
+                      <tr key={x.id} onClick={() => setModal({ tipo: 'cert', contrato: c, certificado: x })} style={{ cursor: 'pointer' }} title="Ver o corregir">
+                        <td style={{ ...td, fontWeight: 600 }}>N° {x.numero}</td><td style={td}>{fmtF(x.fecha)}</td>
+                        <td style={{ ...td, ...der, fontWeight: 500 }}>{fmtMon(x.monto, c.moneda)}</td>
+                        <td style={{ ...td, ...der, color: '#666' }}>{fmtMon(x.monto_acumulado, c.moneda)}</td>
+                        <td style={{ ...td, ...der }} onClick={e => e.stopPropagation()}>
+                          <button type="button" onClick={() => pdf(c, x)} style={{ border: 'none', background: 'none', color: AZUL, cursor: 'pointer', fontSize: 12 }}>⬇ PDF</button>
+                          {i === 0 && <button type="button" onClick={() => borrarCert(c, x)} title="Borrar (solo el último)" style={{ border: 'none', background: 'none', color: '#b71c1c', cursor: 'pointer', fontSize: 12 }}>✕</button>}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+      ))}
+
+      {modal?.tipo === 'contrato' && (
+        <ModalContrato proyecto={proyecto} contrato={modal.contrato} fasesDefecto={datos.fases_defecto} onCerrar={() => setModal(null)} onGuardado={cerrarYRecargar} />
+      )}
+      {modal?.tipo === 'cert' && (
+        <ModalCertificado contrato={modal.contrato} certificado={modal.certificado} onCerrar={() => setModal(null)} onGuardado={cerrarYRecargar} />
+      )}
+    </div>
+  );
+}

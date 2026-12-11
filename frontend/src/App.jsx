@@ -11,6 +11,7 @@ import ClientesProyectos from './pages/admin/ClientesProyectos';
 import MovimientosFinancieros from './pages/admin/MovimientosFinancieros';
 import Banco from './pages/admin/Banco';
 import Rendiciones from './pages/admin/Rendiciones';
+import Honorarios from './pages/admin/Honorarios';
 import RendicionDetalle from './pages/admin/RendicionDetalle';import Balance         from './pages/admin/Balance';
 import Dibujantes      from './pages/admin/Dibujantes';
 import Horas           from './pages/admin/Horas';
@@ -41,6 +42,7 @@ export default function App() {
 <Route path="/admin/movimientos"             element={<MovimientosFinancieros />} />
               <Route path="/admin/banco"                   element={<Banco />} />
               <Route path="/admin/rendiciones"             element={<Rendiciones />} />
+              <Route path="/admin/honorarios"              element={<Honorarios />} />
               <Route path="/admin/rendiciones/:id"         element={<RendicionDetalle />} />              <Route path="/admin/balance"               element={<Balance />} />
               <Route path="/admin/dibujantes"            element={<Dibujantes />} />
               <Route path="/admin/horas"                 element={<Horas />} />
