@@ -115,7 +115,7 @@ function ModalContrato({ proyecto, contrato, fasesDefecto, onCerrar, onGuardado 
 }
 
 // ── Certificado: nuevo, ver o corregir ─────────────────────────────────────────
-function ModalCertificado({ contrato, certificado, onCerrar, onGuardado }) {
+function ModalCertificado({ proyecto, contrato, certificado, onCerrar, onGuardado }) {
   // Para un certificado nuevo, lo "anterior" es todo lo certificado hasta ahora;
   // para uno existente, lo que había antes de él.
   const anteriorDe = (faseId) => {
@@ -161,8 +161,13 @@ function ModalCertificado({ contrato, certificado, onCerrar, onGuardado }) {
   const numero = certificado ? certificado.numero : (contrato.certificados.at(-1)?.numero || 0) + 1;
   const m = (n) => fmtMon(n, contrato.moneda);
   return (
-    <Modal titulo={`${contrato.nombre} — Certificado N° ${numero}${certificado ? '' : ' (nuevo)'}`} onCerrar={onCerrar} ancho={1080}>
+    <Modal titulo={`Certificado de honorarios N° ${numero}${certificado ? '' : ' (nuevo)'}`} onCerrar={onCerrar} ancho={1080}>
       <AlertaError mensaje={error} onCerrar={() => setError('')} />
+      <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap', fontSize: 13, color: '#444', margin: '-4px 0 12px' }}>
+        <span>Cliente: <strong>{proyecto.cliente_nombre || '—'}</strong></span>
+        <span>Obra: <strong>{proyecto.nombre}</strong></span>
+        <span>Contrato: <strong>{contrato.nombre}</strong></span>
+      </div>
       <div style={{ display: 'flex', gap: 12, alignItems: 'end', marginBottom: 6 }}>
         <div style={{ width: 170 }}><Campo label="Fecha"><Input type="date" value={fecha} onChange={e => setFecha(e.target.value)} /></Campo></div>
         <div style={{ flex: 1 }}><Campo label="Notas (salen en el PDF)"><Input value={notas} onChange={e => setNotas(e.target.value)} /></Campo></div>
@@ -225,6 +230,59 @@ function ModalCertificado({ contrato, certificado, onCerrar, onGuardado }) {
   );
 }
 
+// ── Planilla de certificados: % actual de cada fase en cada certificado ───────
+// (como la "Carga de certificados" de la planilla del estudio)
+function PlanillaCertificados({ contrato, onAbrir }) {
+  const certs = contrato.certificados;
+  const m = (n) => fmtMon(n, contrato.moneda);
+  const celda = { ...td, ...der, minWidth: 70 };
+  if (!certs.length) return <p style={{ margin: 0, padding: 12, fontSize: 13, color: '#999' }}>Sin certificados.</p>;
+  return (
+    <div style={{ overflowX: 'auto' }}>
+      <table style={{ borderCollapse: 'collapse', width: '100%' }}>
+        <thead>
+          <tr>
+            <th style={{ ...th, position: 'sticky', left: 0, background: '#fff' }}>Certificado</th>
+            <th style={{ ...th, ...der }}>% hon.</th>
+            {certs.map(x => (
+              <th key={x.id} onClick={() => onAbrir(x)} title="Ver o corregir" style={{ ...th, ...der, cursor: 'pointer', color: AZUL }}>N° {x.numero}</th>
+            ))}
+            <th style={{ ...th, ...der, background: '#f3f5f9' }}>Acum. fase</th>
+          </tr>
+          <tr>
+            <td style={{ ...td, color: '#888', position: 'sticky', left: 0, background: '#fff' }}>Fecha</td><td style={td} />
+            {certs.map(x => <td key={x.id} style={{ ...celda, color: '#888', fontSize: 12 }}>{fmtF(x.fecha)}</td>)}
+            <td style={{ ...td, background: '#f3f5f9' }} />
+          </tr>
+        </thead>
+        <tbody>
+          {contrato.fases.map(f => (
+            <tr key={f.id}>
+              <td style={{ ...td, position: 'sticky', left: 0, background: '#fff' }}>{f.nombre}</td>
+              <td style={{ ...td, ...der, color: '#888' }}>{fmtPct(f.porcentaje)}</td>
+              {certs.map(x => {
+                const v = x.filas.find(z => z.fase_id === f.id)?.pct_actual || 0;
+                return <td key={x.id} style={{ ...celda, color: v ? '#1a1a1a' : '#ccc' }}>{v ? fmtPct(v) : '—'}</td>;
+              })}
+              <td style={{ ...celda, background: '#f3f5f9', fontWeight: 600, color: f.pct_certificado > 100.0001 ? '#b71c1c' : undefined }}>{fmtPct(f.pct_certificado)}</td>
+            </tr>
+          ))}
+          <tr style={{ background: '#f7f8fa' }}>
+            <td style={{ ...td, fontWeight: 600, position: 'sticky', left: 0, background: '#f7f8fa' }}>Monto del certificado</td><td style={td} />
+            {certs.map(x => <td key={x.id} style={{ ...celda, fontWeight: 600 }}>{m(x.monto)}</td>)}
+            <td style={{ ...celda, background: '#eceff4', fontWeight: 700 }}>{m(contrato.certificado)}</td>
+          </tr>
+          <tr>
+            <td style={{ ...td, color: '#666', position: 'sticky', left: 0, background: '#fff' }}>Acumulado certificado</td><td style={td} />
+            {certs.map(x => <td key={x.id} style={{ ...celda, color: '#666' }}>{m(x.monto_acumulado)}</td>)}
+            <td style={{ ...celda, background: '#f3f5f9', color: '#666' }}>{fmtPct(contrato.avance)}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 // ── Pestaña ────────────────────────────────────────────────────────────────────
 export default function HonorariosProyecto({ proyecto }) {
   const [datos, setDatos] = useState({ contratos: [], fases_defecto: [] });
@@ -232,6 +290,7 @@ export default function HonorariosProyecto({ proyecto }) {
   const [error, setError] = useState('');
   const [modal, setModal] = useState(null); // { tipo: 'contrato'|'cert', contrato?, certificado? }
   const [abiertos, setAbiertos] = useState({});
+  const [planillas, setPlanillas] = useState({}); // contratos con la planilla de certificados a la vista
 
   const cargar = useCallback(async () => {
     try { setDatos(await get(`/honorarios?proyecto_id=${proyecto.id}`)); }
@@ -319,6 +378,12 @@ export default function HonorariosProyecto({ proyecto }) {
               {Math.abs(c.suma_porcentajes - 100) >= 0.001 && <span style={{ fontSize: 12, color: '#b71c1c' }}>⚠ las fases suman {fmtPct(c.suma_porcentajes)}</span>}
             </div>
             <div style={{ display: 'flex', gap: 8 }}>
+              {c.certificados.length > 0 && (
+                <Boton variante="secundario" style={{ padding: '5px 10px', fontSize: 12 }}
+                  onClick={() => { setPlanillas(p => ({ ...p, [c.id]: !p[c.id] })); setAbiertos(a => ({ ...a, [c.id]: true })); }}>
+                  {planillas[c.id] ? 'Ocultar planilla' : 'Planilla de certificados'}
+                </Boton>
+              )}
               <Boton variante="secundario" style={{ padding: '5px 10px', fontSize: 12 }} onClick={() => setModal({ tipo: 'contrato', contrato: c })}>Editar</Boton>
               {c.certificados.length === 0 && <Boton variante="secundario" style={{ padding: '5px 10px', fontSize: 12, color: '#b71c1c' }} onClick={() => borrarContrato(c)}>Borrar</Boton>}
               <Boton style={{ padding: '5px 10px', fontSize: 12 }} onClick={() => setModal({ tipo: 'cert', contrato: c })}>+ Certificado</Boton>
@@ -368,6 +433,12 @@ export default function HonorariosProyecto({ proyecto }) {
               </div>
             </div>
           )}
+          {abierto(c.id) && planillas[c.id] && (
+            <div style={{ borderTop: '1px solid #e0e0e0' }}>
+              <p style={{ margin: 0, padding: '8px 12px 0', fontSize: 12, fontWeight: 600, color: AZUL, textTransform: 'uppercase' }}>Planilla de certificados — % actual de cada fase</p>
+              <PlanillaCertificados contrato={c} onAbrir={(x) => setModal({ tipo: 'cert', contrato: c, certificado: x })} />
+            </div>
+          )}
         </div>
       ))}
 
@@ -375,7 +446,7 @@ export default function HonorariosProyecto({ proyecto }) {
         <ModalContrato proyecto={proyecto} contrato={modal.contrato} fasesDefecto={datos.fases_defecto} onCerrar={() => setModal(null)} onGuardado={cerrarYRecargar} />
       )}
       {modal?.tipo === 'cert' && (
-        <ModalCertificado contrato={modal.contrato} certificado={modal.certificado} onCerrar={() => setModal(null)} onGuardado={cerrarYRecargar} />
+        <ModalCertificado proyecto={proyecto} contrato={modal.contrato} certificado={modal.certificado} onCerrar={() => setModal(null)} onGuardado={cerrarYRecargar} />
       )}
     </div>
   );

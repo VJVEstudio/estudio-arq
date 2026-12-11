@@ -354,7 +354,7 @@ router.get('/certificados/:id/pdf', envolver(async (req, res) => {
   const ancho = doc.page.width - 72;
 
   doc.font('Helvetica-Bold').fontSize(13).fillColor('#000').text(String(info.cliente_nombre || '').toUpperCase(), X, 36);
-  doc.font('Helvetica').fontSize(11).text(`PROYECTO: ${info.proyecto_nombre}`);
+  doc.font('Helvetica').fontSize(11).text(`OBRA: ${txt(info.proyecto_nombre)}`);
   doc.text(`CONTRATO: ${txt(contrato.nombre)}`);
   doc.font('Helvetica-Bold').fontSize(15).fillColor('#1a2744')
     .text(`CERTIFICADO DE HONORARIOS N° ${cert.numero}`, X, 36, { width: ancho, align: 'right' });
