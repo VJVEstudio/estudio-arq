@@ -284,16 +284,28 @@ function TablaAgrupada({ resumen, modo, abierto, alternar, proyAbierto, alternar
   );
 }
 
+// Destinatario con el nombre del dibujante (sin importar mayúsculas ni acentos)
+const normalizarNombre = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+
+// Liquidar: se toca el dibujante y se confirma ahí mismo. El destinatario se elige solo
+// (el que tiene su nombre; si no existe, se crea al confirmar).
 function PanelLiquidacion({ pendientes, socios, destinatarios, onLiquidar, cargando }) {
   const [seleccion, setSeleccion] = useState(null);
   const [pagado_por_estudio, setPagadoPorEstudio] = useState(true);
   const [socio_id, setSocioId] = useState('');
   const [destinatario_id, setDestinatarioId] = useState('');
+  const [cambiarDest, setCambiarDest] = useState(false);
   const [guardando, setGuardando] = useState(false);
   const [error, setError] = useState('');
 
+  const elegir = (p) => {
+    if (seleccion === p) { setSeleccion(null); return; }
+    const d = destinatarios.find(x => normalizarNombre(x.nombre) === normalizarNombre(p.dibujante_nombre));
+    setSeleccion(p); setDestinatarioId(d ? String(d.id) : ''); setCambiarDest(false); setError('');
+  };
+
   const handleLiquidar = async () => {
-    if (!seleccion || !destinatario_id) { setError('Seleccioná un destinatario'); return; }
+    if (!pagado_por_estudio && !socio_id) { setError('Elegí el socio que pagó'); return; }
     setGuardando(true);
     setError('');
     try {
@@ -301,7 +313,7 @@ function PanelLiquidacion({ pendientes, socios, destinatarios, onLiquidar, carga
         dibujante_id: seleccion.dibujante_id,
         mes: seleccion.numero_mes,
         anio: seleccion.anio,
-        destinatario_id,
+        destinatario_id: destinatario_id || null,
         pagado_por_estudio,
         socio_id: pagado_por_estudio ? null : socio_id,
       });
@@ -324,96 +336,86 @@ function PanelLiquidacion({ pendientes, socios, destinatarios, onLiquidar, carga
     );
   }
 
-  const montoTotal = seleccion
-    ? Number(seleccion.monto_total) + Number(seleccion.monotributo || 0)
-    : 0;
+  const destElegido = destinatarios.find(d => String(d.id) === String(destinatario_id));
 
   return (
     <div>
-      <p style={{ fontWeight: 500, fontSize: '15px', margin: '0 0 14px' }}>Horas pendientes de liquidación:</p>
+      <p style={{ fontWeight: 500, fontSize: '15px', margin: '0 0 4px' }}>Horas pendientes de liquidación:</p>
+      <p style={{ fontSize: '12px', color: '#888', margin: '0 0 12px' }}>Tocá un dibujante para liquidarlo.</p>
       <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '24px' }}>
-        {pendientes.map((p, i) => (
-          <div key={i} style={{
-            display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-            background: seleccion === p ? '#e3f2fd' : '#fff',
-            border: `1px solid ${seleccion === p ? '#1a2744' : '#e0e0e0'}`,
-            borderRadius: '10px', padding: '12px 16px', cursor: 'pointer', flexWrap: 'wrap', gap: '12px',
-          }} onClick={() => setSeleccion(p)}>
-            <div style={{ display: 'flex', gap: '16px', alignItems: 'center' }}>
-              <span style={{ fontWeight: 500 }}>{p.dibujante_nombre}</span>
-              <span style={{ background: '#f0f0f0', borderRadius: '20px', padding: '2px 10px', fontSize: '12px', color: '#666' }}>
-                {MESES[Number(p.numero_mes) - 1]} {p.anio}
-              </span>
-            </div>
-            <div style={{ display: 'flex', gap: '20px', fontSize: '14px', alignItems: 'center' }}>
-              <span>{Number(p.horas_totales).toFixed(1)} h</span>
-              {Number(p.monotributo) > 0 && (
-                <span style={{ fontSize: '12px', color: '#666' }}>+ Mono: {fmt(p.monotributo)}</span>
+        {pendientes.map((p, i) => {
+          const activo = seleccion === p;
+          const total = Number(p.monto_total) + Number(p.monotributo || 0);
+          return (
+            <div key={i} style={{ border: `1px solid ${activo ? '#1a2744' : '#e0e0e0'}`, borderRadius: '10px', overflow: 'hidden', background: '#fff' }}>
+              <div style={{
+                display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                background: activo ? '#e3f2fd' : '#fff', padding: '12px 16px', cursor: 'pointer', flexWrap: 'wrap', gap: '12px',
+              }} onClick={() => elegir(p)}>
+                <div style={{ display: 'flex', gap: '16px', alignItems: 'center' }}>
+                  <span style={{ fontWeight: 500 }}>{p.dibujante_nombre}</span>
+                  <span style={{ background: '#f0f0f0', borderRadius: '20px', padding: '2px 10px', fontSize: '12px', color: '#666' }}>
+                    {MESES[Number(p.numero_mes) - 1]} {p.anio}
+                  </span>
+                </div>
+                <div style={{ display: 'flex', gap: '20px', fontSize: '14px', alignItems: 'center' }}>
+                  <span>{Number(p.horas_totales).toFixed(1)} h</span>
+                  {Number(p.monotributo) > 0 && (
+                    <span style={{ fontSize: '12px', color: '#666' }}>+ Mono: {fmt(p.monotributo)}</span>
+                  )}
+                  <span style={{ fontWeight: 700, color: '#b71c1c' }}>{fmt(total)}</span>
+                </div>
+              </div>
+
+              {activo && (
+                <div style={{ borderTop: '1px solid #e0e0e0', background: '#f8f9fa', padding: '12px 16px', display: 'flex', flexWrap: 'wrap', gap: '14px 24px', alignItems: 'center', fontSize: '13px' }}>
+                  <span>
+                    Horas <strong>{fmt(p.monto_total)}</strong>
+                    {Number(p.monotributo) > 0 && <> + monotributo <strong>{fmt(p.monotributo)}</strong></>}
+                  </span>
+                  <span style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                    Destinatario:
+                    {cambiarDest ? (
+                      <Select value={destinatario_id} onChange={e => setDestinatarioId(e.target.value)} style={{ width: 'auto', padding: '4px 8px', fontSize: '13px' }}>
+                        <option value="">{p.dibujante_nombre} (crear)</option>
+                        {destinatarios.map(d => <option key={d.id} value={d.id}>{d.nombre}</option>)}
+                      </Select>
+                    ) : (
+                      <>
+                        <strong>{destElegido ? destElegido.nombre : p.dibujante_nombre}</strong>
+                        {!destElegido && <span style={{ color: '#888' }}>(se crea al confirmar)</span>}
+                        <button type="button" onClick={() => setCambiarDest(true)} style={{ border: 'none', background: 'none', color: '#1565c0', cursor: 'pointer', fontSize: '12px', padding: 0 }}>cambiar</button>
+                      </>
+                    )}
+                  </span>
+                  <span style={{ display: 'flex', gap: '14px', alignItems: 'center' }}>
+                    Pagó:
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '5px', cursor: 'pointer' }}>
+                      <input type="radio" name="pagador_liq" checked={pagado_por_estudio} onChange={() => setPagadoPorEstudio(true)} /> El estudio
+                    </label>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '5px', cursor: 'pointer' }}>
+                      <input type="radio" name="pagador_liq" checked={!pagado_por_estudio} onChange={() => setPagadoPorEstudio(false)} /> Un socio
+                    </label>
+                    {!pagado_por_estudio && (
+                      <Select value={socio_id} onChange={e => setSocioId(e.target.value)} style={{ width: 'auto', padding: '4px 8px', fontSize: '13px' }}>
+                        <option value="">¿Quién?</option>
+                        {socios.map(s => <option key={s.id} value={s.id}>{s.nombre}</option>)}
+                      </Select>
+                    )}
+                  </span>
+                  <span style={{ marginLeft: 'auto', display: 'flex', gap: '8px', alignItems: 'center' }}>
+                    {error && <span style={{ color: '#b91c1c' }}>{error}</span>}
+                    <Boton variante="secundario" style={{ padding: '6px 12px', fontSize: '13px' }} onClick={() => setSeleccion(null)}>Cancelar</Boton>
+                    <Boton style={{ padding: '6px 14px', fontSize: '13px' }} onClick={handleLiquidar} disabled={guardando}>
+                      {guardando ? 'Procesando…' : `✓ Liquidar ${fmt(total)}`}
+                    </Boton>
+                  </span>
+                </div>
               )}
-              <span style={{ fontWeight: 700, color: '#b71c1c' }}>
-                {fmt(Number(p.monto_total) + Number(p.monotributo || 0))}
-              </span>
             </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
-
-      {seleccion && (
-        <div style={{ background: '#f8f9fa', border: '1px solid #e0e0e0', borderRadius: '10px', padding: '16px', marginBottom: '16px' }}>
-          <p style={{ margin: '0 0 4px', fontWeight: 500, fontSize: '14px' }}>
-            Liquidar: {seleccion.dibujante_nombre} — {MESES[Number(seleccion.numero_mes) - 1]} {seleccion.anio}
-          </p>
-          <div style={{ margin: '0 0 16px' }}>
-            <p style={{ margin: 0, fontSize: '13px', color: '#666' }}>
-              Horas: <strong>{fmt(seleccion.monto_total)}</strong>
-              {Number(seleccion.monotributo) > 0 && (
-                <span> + Monotributo: <strong>{fmt(seleccion.monotributo)}</strong></span>
-              )}
-            </p>
-            <p style={{ margin: '4px 0 0', fontSize: '22px', fontWeight: 700, color: '#b71c1c' }}>
-              {fmt(montoTotal)}
-            </p>
-          </div>
-
-          <Campo label="Destinatario (dibujante) *">
-            <Select value={destinatario_id} onChange={e => setDestinatarioId(e.target.value)}>
-              <option value="">Seleccioná…</option>
-              {destinatarios.map(d => <option key={d.id} value={d.id}>{d.nombre}</option>)}
-            </Select>
-          </Campo>
-
-          <div style={{ display: 'flex', gap: '24px', marginBottom: '12px' }}>
-            <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '14px' }}>
-              <input type="radio" name="pagador_liq" checked={pagado_por_estudio}
-                onChange={() => setPagadoPorEstudio(true)} />
-              El estudio
-            </label>
-            <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '14px' }}>
-              <input type="radio" name="pagador_liq" checked={!pagado_por_estudio}
-                onChange={() => setPagadoPorEstudio(false)} />
-              Un socio específico
-            </label>
-          </div>
-
-          {!pagado_por_estudio && (
-            <Campo label="Socio que pagó">
-              <Select value={socio_id} onChange={e => setSocioId(e.target.value)}>
-                <option value="">Seleccioná…</option>
-                {socios.map(s => <option key={s.id} value={s.id}>{s.nombre}</option>)}
-              </Select>
-            </Campo>
-          )}
-
-          {error && <p style={{ color: '#b91c1c', fontSize: '13px', marginBottom: '12px' }}>{error}</p>}
-
-          <div style={{ display: 'flex', gap: '10px' }}>
-            <Boton variante="secundario" onClick={() => setSeleccion(null)}>Cancelar</Boton>
-            <Boton onClick={handleLiquidar} disabled={guardando || !destinatario_id}>
-              {guardando ? 'Procesando…' : '✓ Confirmar liquidación'}
-            </Boton>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
