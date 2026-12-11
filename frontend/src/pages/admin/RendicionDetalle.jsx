@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
+import RendicionCertificados from './RendicionCertificados';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useRendicion } from '../../hooks/useRendiciones';
 import { getAccessToken, get, post, put, del } from '../../lib/api';
@@ -462,7 +463,10 @@ export default function RendicionDetalle() {
   if (!rendicion) return null;
 
   if (rendicion.es_honorarios) {
-    return <RendicionHonorarios rendicion={rendicion} id={id} cargar={cargar} />;
+    // Las armadas desde certificados (sección Honorarios) tienen su propia pantalla
+    return rendicion.moneda_facturacion
+      ? <RendicionCertificados rendicion={rendicion} id={id} />
+      : <RendicionHonorarios rendicion={rendicion} id={id} cargar={cargar} />;
   }
 
   const cerrarModal = () => { setModal(null); setErrorAccion(''); };
