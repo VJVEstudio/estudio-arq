@@ -426,6 +426,8 @@ export default function Horas() {
   const exportar = (formato) => {
     const params = new URLSearchParams();
     Object.entries(filtrosEfectivos).forEach(([k, v]) => { if (v) params.set(k, v); });
+    // En la vista "Por proyecto" se exporta agrupado por proyecto
+    if (vista === 'proyecto') params.set('agrupar', 'proyecto');
     const token = getAccessToken();
     if (token) params.set('token', token);
     window.open(`${BASE}/horas/exportar/${formato}?${params}`, '_blank');

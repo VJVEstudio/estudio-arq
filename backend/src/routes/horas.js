@@ -144,6 +144,7 @@ function textoPeriodo(desde, hasta) {
 router.get('/exportar/excel', auth.soloAdmin, async (req, res) => {
   const ExcelJS = require('exceljs');
   const { where, params } = armarFiltros(req.query);
+  const porProyecto = req.query.agrupar === 'proyecto';
 
   const { rows } = await query(
     `SELECT to_char(h.fecha, 'YYYY-MM-DD') AS fecha, d.nombre AS dibujante, p.nombre AS proyecto,
@@ -158,16 +159,17 @@ router.get('/exportar/excel', auth.soloAdmin, async (req, res) => {
      JOIN proyectos  p ON p.id = h.proyecto_id
      ${joinLiqSQL()}
      WHERE ${where}
-     ORDER BY d.nombre, h.fecha`,
+     ORDER BY ${porProyecto ? 'p.nombre, d.nombre, h.fecha' : 'd.nombre, h.fecha'}`,
     params
   );
 
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet('Horas');
+  const colDibujante = { header: 'Dibujante', key: 'dibujante', width: 22 };
+  const colProyecto = { header: 'Proyecto', key: 'proyecto', width: 28 };
   ws.columns = [
     { header: 'Fecha', key: 'fecha', width: 12 },
-    { header: 'Dibujante', key: 'dibujante', width: 22 },
-    { header: 'Proyecto', key: 'proyecto', width: 28 },
+    ...(porProyecto ? [colProyecto, colDibujante] : [colDibujante, colProyecto]),
     { header: 'Horas', key: 'horas', width: 9 },
     { header: 'Tarifa', key: 'tarifa', width: 14 },
     { header: 'Costo horas', key: 'costo_horas', width: 15 },
@@ -200,7 +202,7 @@ router.get('/exportar/excel', auth.soloAdmin, async (req, res) => {
 
   const suma = (k) => rows.reduce((s, r) => s + Number(r[k]), 0);
   const filaTotal = ws.addRow({
-    dibujante: 'TOTAL',
+    [porProyecto ? 'proyecto' : 'dibujante']: 'TOTAL',
     horas: suma('horas'),
     costo_horas: suma('costo_horas'),
     monotributo: suma('monotributo'),
@@ -213,7 +215,7 @@ router.get('/exportar/excel', auth.soloAdmin, async (req, res) => {
   ws.addRow({ dibujante: 'Horas liquidadas: tarifa y monotributo de su liquidación. Pendientes: tarifa actual y monotributo mensual actual repartido por horas (estimado).' });
 
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-  res.setHeader('Content-Disposition', 'attachment; filename="horas_dibujantes.xlsx"');
+  res.setHeader('Content-Disposition', `attachment; filename="${porProyecto ? 'horas_por_proyecto' : 'horas_dibujantes'}.xlsx"`);
   await wb.xlsx.write(res);
   res.end();
 });
@@ -227,7 +229,8 @@ async function textoSeleccion(tabla, ids, todos, singular, plural) {
   return `${titulo}: ${nombres.join(', ')}`;
 }
 
-// PDF del resumen: el mismo que se ve en la pantalla "Por dibujante", con los mismos filtros
+// PDF del resumen: el mismo que se ve en la pantalla ("Por dibujante", o "Por proyecto"
+// con agrupar=proyecto), con los mismos filtros
 router.get('/exportar/pdf', auth.soloAdmin, async (req, res) => {
   const PDFDocument = require('pdfkit');
   const f = armarFiltros(req.query);
@@ -237,15 +240,17 @@ router.get('/exportar/pdf', auth.soloAdmin, async (req, res) => {
     textoSeleccion('proyectos', f.proyectos, 'Todos los proyectos', 'Proyecto', 'Proyectos'),
   ]);
 
-  const porDibujante = {};
+  const porProyecto = req.query.agrupar === 'proyecto';
+  const porGrupo = {};
   rows.forEach(r => {
-    if (!porDibujante[r.dibujante_id]) {
-      porDibujante[r.dibujante_id] = {
-        nombre: r.dibujante_nombre, tarifaActual: Number(r.tarifa_actual),
+    const clave = porProyecto ? r.proyecto_id : r.dibujante_id;
+    if (!porGrupo[clave]) {
+      porGrupo[clave] = {
+        nombre: porProyecto ? r.proyecto_nombre : r.dibujante_nombre, tarifaActual: Number(r.tarifa_actual),
         proyectos: [], horasTotal: 0, costoHoras: 0, monotributo: 0, costoTotal: 0, horasPendientes: 0,
       };
     }
-    const g = porDibujante[r.dibujante_id];
+    const g = porGrupo[clave];
     g.proyectos.push(r);
     g.horasTotal      += Number(r.horas_totales);
     g.costoHoras      += Number(r.costo_horas);
@@ -254,7 +259,12 @@ router.get('/exportar/pdf', auth.soloAdmin, async (req, res) => {
     g.horasPendientes += Number(r.horas_pendientes);
   });
 
-  const grupos = Object.values(porDibujante);
+  const grupos = Object.values(porGrupo);
+  if (porProyecto) {
+    const alfa = (a, b) => String(a).localeCompare(String(b), 'es');
+    grupos.sort((a, b) => alfa(a.nombre, b.nombre));
+    grupos.forEach(g => g.proyectos.sort((a, b) => alfa(a.dibujante_nombre, b.dibujante_nombre)));
+  }
   const suma = (k) => grupos.reduce((s, g) => s + g[k], 0);
   const tot = {
     horas: suma('horasTotal'), costoHoras: suma('costoHoras'), monotributo: suma('monotributo'),
@@ -263,7 +273,7 @@ router.get('/exportar/pdf', auth.soloAdmin, async (req, res) => {
   const hayPendientes = grupos.some(g => g.horasPendientes > 0);
 
   res.setHeader('Content-Type', 'application/pdf');
-  res.setHeader('Content-Disposition', 'attachment; filename="horas_por_dibujante.pdf"');
+  res.setHeader('Content-Disposition', `attachment; filename="${porProyecto ? 'horas_por_proyecto' : 'horas_por_dibujante'}.pdf"`);
 
   const doc = new PDFDocument({ margin: 40, size: 'A4' });
   doc.pipe(res);
@@ -298,8 +308,9 @@ router.get('/exportar/pdf', auth.soloAdmin, async (req, res) => {
     doc.font('Helvetica').fontSize(7.5).fillColor('#666').text(label.toUpperCase(), x + 8, yT + 7, { width: anchoT - 16 });
     doc.font('Helvetica-Bold').fontSize(11).fillColor(i === 3 ? '#b71c1c' : '#1a2744').text(valor, x + 8, yT + 20, { width: anchoT - 16 });
   });
+  const cantDibujantes = new Set(rows.map(r => r.dibujante_id)).size;
   doc.font('Helvetica').fontSize(8.5).fillColor('#666').text(
-    `${grupos.length} dibujante${grupos.length !== 1 ? 's' : ''} · ${tot.proyectos} proyecto${tot.proyectos !== 1 ? 's' : ''}`,
+    `${porProyecto ? 'Por proyecto · ' : ''}${cantDibujantes} dibujante${cantDibujantes !== 1 ? 's' : ''} · ${tot.proyectos} proyecto${tot.proyectos !== 1 ? 's' : ''}`,
     40, yT + 46, { width: anchoPagina, align: 'right' }
   );
   doc.y = yT + 66;
@@ -316,11 +327,11 @@ router.get('/exportar/pdf', auth.soloAdmin, async (req, res) => {
     doc.fillColor('#1a1a1a').fontSize(11).font('Helvetica-Bold');
     doc.text(g.nombre, 48, yInicio + 6, { width: 220, continued: false });
     doc.font('Helvetica').fontSize(9).fillColor('#666');
-    doc.text(`Tarifa actual: ${moneyFmt(g.tarifaActual)}/h`, 270, yInicio + 8);
+    if (!porProyecto) doc.text(`Tarifa actual: ${moneyFmt(g.tarifaActual)}/h`, 270, yInicio + 8);
     doc.fontSize(10).fillColor('#1a1a1a');
-    doc.text(horasFmt(g.horasTotal), 400, yInicio + 7, { width: 80, align: 'right' });
+    doc.text(horasFmt(g.horasTotal), 375, yInicio + 7, { width: 80, align: 'right' });
     doc.fillColor('#b71c1c').font('Helvetica-Bold');
-    doc.text(moneyFmt(g.costoTotal), 480, yInicio + 7, { width: 95, align: 'right' });
+    doc.text(moneyFmt(g.costoTotal), 455, yInicio + 7, { width: 95, align: 'right' });
     doc.font('Helvetica');
 
     let y = yInicio + 24;
@@ -330,23 +341,28 @@ router.get('/exportar/pdf', auth.soloAdmin, async (req, res) => {
       if (idx % 2 === 0) doc.rect(40, y, anchoPagina, 16).fill('#ffffff');
       doc.fillColor('#666').fontSize(9);
       const marca = Number(p.horas_pendientes) > 0 ? ' *' : '';
-      doc.text(`${p.proyecto_nombre}${marca}`, 48, y + 3, { width: 220 });
-      doc.text(horasFmt(p.horas_totales), 270, y + 3, { width: 60 });
+      doc.text(`${porProyecto ? p.dibujante_nombre : p.proyecto_nombre}${marca}`, 48, y + 3, { width: 220 });
+      doc.text(horasFmt(p.horas_totales), 262, y + 3, { width: 55 });
       doc.fillColor('#999').font('Helvetica-Oblique');
-      doc.text(`× ${moneyFmt(tarifaEfectiva(p.costo_horas, p.horas_totales))}/h`, 340, y + 3, { width: 130 });
+      doc.text(`× ${moneyFmt(tarifaEfectiva(p.costo_horas, p.horas_totales))}/h`, 300, y + 3, { width: 72 });
+      if (porProyecto && Number(p.monotributo) > 0) {
+        // Por proyecto, cada dibujante lleva su parte del monotributo en el mismo renglón
+        doc.fillColor('#0d47a1').fontSize(7.5).text(`+ mono ${moneyFmt(p.monotributo)}`, 372, y + 4, { width: 95, lineBreak: false });
+        doc.fontSize(9);
+      }
       doc.font('Helvetica').fillColor('#1a1a1a');
-      doc.text(moneyFmt(p.costo_horas), 480, y + 3, { width: 95, align: 'right' });
+      doc.text(moneyFmt(porProyecto ? p.costo_total : p.costo_horas), 455, y + 3, { width: 95, align: 'right' });
       y += 16;
     });
 
     // Monotributo: de las liquidaciones, o estimado si hay horas sin liquidar
-    if (g.monotributo > 0) {
+    if (!porProyecto && g.monotributo > 0) {
       if (y > 750) { doc.addPage(); y = 40; }
       doc.rect(40, y, anchoPagina, 16).fill('#f0f4ff');
       doc.fillColor('#0d47a1').fontSize(9).font('Helvetica-Oblique');
       doc.text(g.horasPendientes > 0 ? 'Monotributo *' : 'Monotributo (parte de las liquidaciones)', 48, y + 3, { width: 300 });
       doc.font('Helvetica-Bold').fillColor('#0d47a1');
-      doc.text(moneyFmt(g.monotributo), 480, y + 3, { width: 95, align: 'right' });
+      doc.text(moneyFmt(g.monotributo), 455, y + 3, { width: 95, align: 'right' });
       doc.font('Helvetica');
       y += 16;
     }
@@ -361,8 +377,8 @@ router.get('/exportar/pdf', auth.soloAdmin, async (req, res) => {
     doc.rect(40, yTot, anchoPagina, 26).fill('#1a2744');
     doc.fillColor('#ffffff').font('Helvetica-Bold').fontSize(11);
     doc.text('TOTAL', 48, yTot + 8, { width: 200 });
-    doc.text(horasFmt(tot.horas), 400, yTot + 8, { width: 80, align: 'right' });
-    doc.text(moneyFmt(tot.costoTotal), 480, yTot + 8, { width: 95, align: 'right' });
+    doc.text(horasFmt(tot.horas), 375, yTot + 8, { width: 80, align: 'right' });
+    doc.text(moneyFmt(tot.costoTotal), 455, yTot + 8, { width: 95, align: 'right' });
     doc.font('Helvetica');
     doc.y = yTot + 36;
   }
