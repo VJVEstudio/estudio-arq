@@ -5,6 +5,24 @@ const auth = require('../middleware/auth');
 const router = express.Router();
 router.use(auth.verificar);
 
+// Superficie del proyecto y horas de dibujo estimadas por m² (para estimar las horas totales).
+// Las columnas se agregan solas la primera vez.
+let columnasListas = null;
+router.use(async (req, res, next) => {
+  try {
+    columnasListas ||= query(`
+      ALTER TABLE proyectos ADD COLUMN IF NOT EXISTS superficie NUMERIC(12,2);
+      ALTER TABLE proyectos ADD COLUMN IF NOT EXISTS horas_por_m2 NUMERIC(6,2);
+    `).catch(err => { columnasListas = null; throw err; });
+    await columnasListas;
+    next();
+  } catch (err) {
+    console.error('Error agregando superficie a proyectos:', err);
+    res.status(500).json({ error: 'No se pudo preparar la tabla de proyectos' });
+  }
+});
+const numeroONull = (v) => (v === '' || v === null || v === undefined || isNaN(Number(v)) ? null : Number(v));
+
 router.get('/', async (req, res) => {
   const { estado, cliente_id } = req.query;
   const { id: usuario_id, rol } = req.usuario;
@@ -74,32 +92,33 @@ router.get('/:id', async (req, res) => {
 });
 
 router.post('/', auth.soloAdmin, async (req, res) => {
-  const { cliente_id, nombre, descripcion, fecha_inicio, fecha_cierre_estimada, notas_internas } = req.body;
+  const { cliente_id, nombre, descripcion, fecha_inicio, fecha_cierre_estimada, notas_internas, superficie, horas_por_m2 } = req.body;
   if (!cliente_id || !nombre?.trim()) {
     return res.status(400).json({ error: 'cliente_id y nombre son obligatorios' });
   }
   const { rows } = await query(
-    `INSERT INTO proyectos (cliente_id, nombre, descripcion, fecha_inicio, fecha_cierre_estimada, notas_internas)
-     VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
+    `INSERT INTO proyectos (cliente_id, nombre, descripcion, fecha_inicio, fecha_cierre_estimada, notas_internas, superficie, horas_por_m2)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
     [cliente_id, nombre.trim(), descripcion || null,
      fecha_inicio || new Date().toISOString().split('T')[0],
-     fecha_cierre_estimada || null, notas_internas || null]
+     fecha_cierre_estimada || null, notas_internas || null, numeroONull(superficie), numeroONull(horas_por_m2)]
   );
   res.status(201).json(rows[0]);
 });
 
 router.put('/:id', auth.soloAdmin, async (req, res) => {
-  const { cliente_id, nombre, descripcion, estado, fecha_inicio, fecha_cierre_estimada, notas_internas } = req.body;
+  const { cliente_id, nombre, descripcion, estado, fecha_inicio, fecha_cierre_estimada, notas_internas, superficie, horas_por_m2 } = req.body;
   if (!nombre?.trim()) return res.status(400).json({ error: 'El nombre es obligatorio' });
   const { rows } = await query(
     `UPDATE proyectos
      SET cliente_id = $1, nombre = $2, descripcion = $3, estado = $4,
          fecha_inicio = $5, fecha_cierre_estimada = $6, notas_internas = $7,
+         superficie = $9, horas_por_m2 = $10,
          updated_at = NOW()
      WHERE id = $8 RETURNING *`,
     [cliente_id, nombre.trim(), descripcion || null,
      estado || 'activo', fecha_inicio, fecha_cierre_estimada || null,
-     notas_internas || null, req.params.id]
+     notas_internas || null, req.params.id, numeroONull(superficie), numeroONull(horas_por_m2)]
   );
   if (!rows[0]) return res.status(404).json({ error: 'Proyecto no encontrado' });
   res.json(rows[0]);

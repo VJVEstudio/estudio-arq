@@ -175,6 +175,38 @@ function TablaMovimientos({ filas, monedaFiltro }) {
   );
 }
 
+// Horas cargadas en todo el proyecto contra las estimadas (superficie × horas por m²)
+function EstimacionHoras({ e }) {
+  if (!e) return null;
+  const h = (n) => `${Number(n).toLocaleString('es-AR', { maximumFractionDigits: 1 })} h`;
+  if (!e.horas_estimadas) {
+    return (
+      <p style={{ margin: '0 0 12px', fontSize: '11px', color: '#999', lineHeight: 1.4 }}>
+        Cargá la superficie del proyecto (Clientes y Proyectos → Editar) para ver las horas estimadas.
+      </p>
+    );
+  }
+  const pct = e.horas_cargadas / e.horas_estimadas * 100;
+  const pasado = e.horas_restantes < 0;
+  return (
+    <div style={{ background: '#f7f8fa', borderRadius: '8px', padding: '10px 12px', margin: '0 0 12px', fontSize: '13px' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px' }}><span style={{ color: '#666' }}>Cargadas</span><strong>{h(e.horas_cargadas)}</strong></div>
+      <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px' }} title={`${Number(e.superficie).toLocaleString('es-AR')} m² × ${String(e.horas_por_m2).replace('.', ',')} h/m²`}>
+        <span style={{ color: '#666' }}>Estimadas</span><strong>{h(e.horas_estimadas)}</strong>
+      </div>
+      <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px', color: pasado ? '#b71c1c' : '#1b5e20' }}>
+        <span>{pasado ? 'Excedidas' : 'Quedan'}</span><strong>{h(Math.abs(e.horas_restantes))}</strong>
+      </div>
+      <div style={{ height: '6px', background: '#e0e0e0', borderRadius: '3px', margin: '8px 0 4px', overflow: 'hidden' }}>
+        <div style={{ width: `${Math.min(100, pct)}%`, height: '100%', background: pasado ? '#b71c1c' : pct > 85 ? '#f57f17' : AZUL }} />
+      </div>
+      <div style={{ fontSize: '11px', color: '#888' }}>
+        {pct.toLocaleString('es-AR', { maximumFractionDigits: 0 })}% usado · {Number(e.superficie).toLocaleString('es-AR')} m² × {String(e.horas_por_m2).replace('.', ',')} h/m² · todo el proyecto
+      </div>
+    </div>
+  );
+}
+
 export default function ReporteProyecto() {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -223,7 +255,7 @@ export default function ReporteProyecto() {
   if (error)    return <div style={{ padding: '32px' }}><AlertaError mensaje={error} /></div>;
   if (!reporte) return null;
 
-  const { proyecto, totales, horas_resumen, timeline, resultado_total_convertido: resultadoTotal, cotizacion_oficial: cotizacion } = reporte;
+  const { proyecto, totales, horas_resumen, timeline, estimacion, resultado_total_convertido: resultadoTotal, cotizacion_oficial: cotizacion } = reporte;
   const estadoColor = { activo: '#1b5e20', pausado: '#e65100', finalizado: '#311b92' };
   const lineaDeTiempo = agruparHorasPorDibujante(timeline);
 
@@ -310,6 +342,7 @@ export default function ReporteProyecto() {
             {Number(horas_resumen.monotributo) > 0 && <>, con monotributo ({fmt(horas_resumen.monotributo, 'ARS')})</>}
             {Number(horas_resumen.horas_pendientes) > 0 && <><br /><span style={{ color: '#b26a00' }}>Incluye {Number(horas_resumen.horas_pendientes).toFixed(1)} h sin liquidar a tarifa actual ({fmt(horas_resumen.costo_pendiente, 'ARS')})</span></>}
           </p>
+          <EstimacionHoras e={estimacion} />
           {Object.entries(horas_resumen.por_dibujante).map(([nombre, d]) => (
             <div key={nombre} style={{ fontSize: '13px', marginBottom: '4px', display: 'flex', justifyContent: 'space-between', gap: '12px' }}>
               <span style={{ color: '#666' }}>{nombre}</span>
