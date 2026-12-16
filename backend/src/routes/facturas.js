@@ -323,8 +323,16 @@ router.post('/ocr', upload.single('archivo'), envolver(async (req, res) => {
   const { rows: clientes } = await query(`SELECT id, nombre_razon_social, cuit FROM clientes`);
   const cliente = clientes.find(c => c.cuit && soloDigitos(c.cuit) && soloDigitos(c.cuit) === soloDigitos(leido.cuit_receptor))
     || clientes.find(c => leido.receptor && normalizar(c.nombre_razon_social) === normalizar(leido.receptor));
+  // ¿Ya está cargada? (mismo socio, tipo, punto de venta y número)
+  let duplicada = null;
+  if (socio && num.numero) {
+    const { rows: [dup] } = await query(
+      `SELECT id FROM facturas WHERE socio_id = $1 AND tipo_comprobante = $2 AND punto_venta IS NOT DISTINCT FROM $3 AND numero = $4`,
+      [socio.id, num.tipo_comprobante || (Number(leido.iva) > 0 ? 'A' : 'C'), num.punto_venta, num.numero]);
+    duplicada = dup?.id || null;
+  }
   res.json({
-    archivo_url,
+    archivo_url, duplicada,
     datos: {
       socio_id: socio?.id || null,
       tipo_comprobante: num.tipo_comprobante || (Number(leido.iva) > 0 ? 'A' : 'C'),
