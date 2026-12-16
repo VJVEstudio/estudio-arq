@@ -584,6 +584,11 @@ router.get('/rendiciones/:id', envolver(async (req, res) => {
   const certificados = await certificadosDeRendicion({ query }, r.id);
   const { rows: lineas } = await query(
     `SELECT l.*, to_char(l.fecha_factura, 'YYYY-MM-DD') AS fecha_factura FROM rendicion_honorarios_socios l WHERE l.rendicion_id = $1 ORDER BY l.orden`, [r.id]);
+  // Factura vinculada a cada renglón (módulo Facturas), con el link al PDF
+  const { rows: [{ hayFacturas }] } = await query(`SELECT to_regclass('public.facturas') IS NOT NULL AS "hayFacturas"`);
+  const { rows: facturas } = hayFacturas && lineas.length ? await query(
+    `SELECT id, linea_id, tipo_comprobante, punto_venta, numero, to_char(fecha, 'YYYY-MM-DD') AS fecha, total::float AS total, archivo_url
+     FROM facturas WHERE linea_id::text = ANY($1::text[])`, [lineas.map(l => String(l.id))]) : { rows: [] };
   const { rows: cobros } = lineas.length ? await query(
     `SELECT c.*, to_char(c.fecha, 'YYYY-MM-DD') AS fecha FROM hon_cobros c WHERE c.linea_id::text = ANY($1::text[]) ORDER BY c.fecha, c.created_at`,
     [lineas.map(l => String(l.id))]) : { rows: [] };
@@ -603,6 +608,8 @@ router.get('/rendiciones/:id', envolver(async (req, res) => {
       const total = Number(l.monto_total);
       return {
         id: l.id, nombre: l.nombre, porcentaje: Number(l.porcentaje), aplica_iva: l.aplica_iva,
+        factura: (f => (f ? { ...f, numero_texto: f.numero ? `${f.tipo_comprobante || ''} ${String(f.punto_venta || 0).padStart(4, '0')}-${String(f.numero).padStart(8, '0')}`.trim() : 'sin número' } : null))(
+          facturas.find(f => String(f.linea_id) === String(l.id))),
         monto_neto: Number(l.monto_neto), monto_iva: Number(l.monto_iva), monto_total: total,
         numero_factura: l.numero_factura, fecha_factura: l.fecha_factura, sin_factura: l.sin_factura, cobro_completo: l.cobro_completo,
         cobros: cs, cobrado,
