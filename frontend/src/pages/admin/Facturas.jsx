@@ -20,7 +20,10 @@ const ESTADOS = {
   pagada: { label: 'Pagada', bg: '#e8f5e9', color: '#1b5e20' },
   parcial: { label: 'Pago parcial', bg: '#fff8e1', color: '#8a6d00' },
   impaga: { label: 'Impaga', bg: '#fdecea', color: '#b71c1c' },
+  nota_credito: { label: 'Nota de crédito', bg: '#ede7f6', color: '#4527a0' },
 };
+const CLASES = [['factura', 'Factura'], ['nota_credito', 'Nota de crédito'], ['nota_debito', 'Nota de débito']];
+const SIGLA = { factura: '', nota_credito: 'NC ', nota_debito: 'ND ' };
 
 function Badge({ estado }) {
   const e = ESTADOS[estado] || ESTADOS.impaga;
@@ -102,18 +105,24 @@ function TarjetaSocio({ s, recat }) {
 // ── Alta / edición de una factura (con OCR) ────────────────────────────────────
 function ModalFactura({ factura, socios, clientes, proyectos, onCerrar, onGuardado }) {
   const [d, setD] = useState(() => factura ? {
-    ...factura, cliente_id: factura.cliente_id || '', proyecto_id: factura.proyecto_id || '',
+    ...factura, factura_ajustada_id: factura.factura_ajustada_id || '', cliente_id: factura.cliente_id || '', proyecto_id: factura.proyecto_id || '',
     punto_venta: factura.punto_venta ?? '', numero: factura.numero ?? '', linea_id: factura.linea?.id || '',
     cotizacion: factura.cotizacion ? String(factura.cotizacion) : '',
     ingreso_ids: factura.ingresos.map(i => String(i.id)), fecha_pago: factura.pagada_manual ? (factura.fecha_pago || '') : '',
   } : {
-    socio_id: '', tipo_comprobante: 'C', punto_venta: '', numero: '', fecha: hoy(), cliente_id: '', cliente_nombre: '', cliente_cuit: '',
+    clase: 'factura', factura_ajustada_id: '', socio_id: '', tipo_comprobante: 'C', punto_venta: '', numero: '', fecha: hoy(), cliente_id: '', cliente_nombre: '', cliente_cuit: '',
     proyecto_id: '', descripcion: '', moneda: 'ARS', cotizacion: '', neto: '', iva: '', total: '', archivo_url: '', notas: '',
     pagada_manual: false, fecha_pago: '', linea_id: '', ingreso_ids: [],
   });
   const [leyendo, setLeyendo] = useState(false);
   const [aviso, setAviso] = useState('');
   const [sug, setSug] = useState({ lineas: [], ingresos: [] });
+  const [delSocio, setDelSocio] = useState([]);
+  useEffect(() => {
+    if (!d.socio_id || d.clase === 'factura') return;
+    get(`/facturas?socio_id=${d.socio_id}`).then(l => setDelSocio(l.filter(f => f.clase === 'factura'))).catch(() => {});
+  }, [d.socio_id, d.clase]);
+  const esNota = d.clase !== 'factura';
   const [guardando, setGuardando] = useState(false);
   const [error, setError] = useState('');
   const set = (k) => (e) => setD(x => ({ ...x, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value }));
@@ -132,7 +141,7 @@ function ModalFactura({ factura, socios, clientes, proyectos, onCerrar, onGuarda
       const r = await enviarForm('/facturas/ocr', fd);
       const x = r.datos;
       setD(v => ({
-        ...v, archivo_url: r.archivo_url,
+        ...v, archivo_url: r.archivo_url, clase: x.clase || 'factura',
         socio_id: x.socio_id ? String(x.socio_id) : v.socio_id, tipo_comprobante: x.tipo_comprobante || v.tipo_comprobante,
         punto_venta: x.punto_venta ?? '', numero: x.numero ?? '', fecha: x.fecha || v.fecha,
         cliente_id: x.cliente_id ? String(x.cliente_id) : '', cliente_nombre: x.cliente_nombre || '', cliente_cuit: x.cliente_cuit || '',
@@ -147,7 +156,9 @@ function ModalFactura({ factura, socios, clientes, proyectos, onCerrar, onGuarda
   const guardar = async () => {
     setGuardando(true); setError('');
     try {
-      const body = { ...d, cliente_id: d.cliente_id || null, proyecto_id: d.proyecto_id || null, linea_id: d.linea_id || null };
+      const body = { ...d, cliente_id: d.cliente_id || null, proyecto_id: d.proyecto_id || null,
+        linea_id: d.clase === 'nota_credito' ? null : (d.linea_id || null), ingreso_ids: d.clase === 'nota_credito' ? [] : d.ingreso_ids,
+        factura_ajustada_id: d.factura_ajustada_id || null };
       const f = factura ? await put(`/facturas/${factura.id}`, body) : await post('/facturas', body);
       onGuardado(f);
     } catch (err) { setError(err.message); setGuardando(false); }
@@ -158,7 +169,7 @@ function ModalFactura({ factura, socios, clientes, proyectos, onCerrar, onGuarda
   const lineaElegida = sug.lineas.find(l => String(l.id) === String(d.linea_id)) || (factura?.linea && String(factura.linea.id) === String(d.linea_id) ? { ...factura.linea, rendicion: factura.linea.rendicion } : null);
 
   return (
-    <Modal titulo={factura ? `Factura ${factura.numero_texto}` : 'Nueva factura'} onCerrar={onCerrar} ancho={880}>
+    <Modal titulo={factura ? `${factura.clase_texto} ${factura.numero_texto}` : 'Nuevo comprobante'} onCerrar={onCerrar} ancho={880}>
       <AlertaError mensaje={error} onCerrar={() => setError('')} />
       <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 14, flexWrap: 'wrap' }}>
         <label style={{ display: 'inline-block', padding: '8px 14px', background: AZUL, color: '#fff', borderRadius: 8, cursor: 'pointer', fontSize: 13 }}>
@@ -169,6 +180,19 @@ function ModalFactura({ factura, socios, clientes, proyectos, onCerrar, onGuarda
         {aviso && <span style={{ fontSize: 12, color: aviso.startsWith('Leída.') ? '#1b5e20' : '#8a6d00' }}>{aviso}</span>}
       </div>
 
+      <div style={{ display: 'grid', gridTemplateColumns: esNota ? '1fr 2fr' : '1fr 2fr', gap: 10 }}>
+        <Campo label="Comprobante">
+          <Select value={d.clase} onChange={set('clase')}>{CLASES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</Select>
+        </Campo>
+        {esNota ? (
+          <Campo label={d.clase === 'nota_credito' ? 'Factura que corrige (opcional) — resta en los totales' : 'Factura que ajusta (opcional) — suma en los totales'}>
+            <Select value={d.factura_ajustada_id} onChange={set('factura_ajustada_id')}>
+              <option value="">—</option>
+              {delSocio.map(f => <option key={f.id} value={f.id}>{f.numero_texto} · {fmtF(f.fecha)} · {fmt(f.total, f.moneda)}</option>)}
+            </Select>
+          </Campo>
+        ) : <div />}
+      </div>
       <div style={{ display: 'grid', gridTemplateColumns: '1.4fr 0.6fr 0.8fr 1fr 1fr', gap: 10 }}>
         <Campo label="Emitida por *">
           <Select value={d.socio_id} onChange={set('socio_id')}>
@@ -208,8 +232,8 @@ function ModalFactura({ factura, socios, clientes, proyectos, onCerrar, onGuarda
           En pesos: <strong>{fmt(Number(d.total) * Number(d.cotizacion))}</strong>{Number(d.iva) > 0 && <> (IVA {fmt(Number(d.iva) * Number(d.cotizacion))})</>} — es lo que suma para el monotributo y el IVA.
         </p>
       )}
-      {/* Vínculos y pago */}
-      <div style={{ background: '#f8f9fb', border: '1px solid #e6e8ee', borderRadius: 10, padding: 12, marginBottom: 12 }}>
+      {/* Vínculos y pago (no aplica a notas de crédito) */}
+      {d.clase !== 'nota_credito' && <div style={{ background: '#f8f9fb', border: '1px solid #e6e8ee', borderRadius: 10, padding: 12, marginBottom: 12 }}>
         <p style={{ margin: '0 0 8px', fontSize: 13, fontWeight: 600 }}>Rendición de honorarios</p>
         {!d.socio_id ? <p style={{ margin: 0, fontSize: 12, color: '#888' }}>Elegí el socio para ver sus renglones de rendiciones.</p> : (
           <Select value={d.linea_id} onChange={set('linea_id')} style={{ fontSize: 13 }}>
@@ -245,12 +269,12 @@ function ModalFactura({ factura, socios, clientes, proyectos, onCerrar, onGuarda
           {d.pagada_manual && <Input type="date" value={d.fecha_pago || ''} onChange={set('fecha_pago')} style={{ width: 150, padding: '4px 8px', fontSize: 13 }} />}
           <span style={{ marginLeft: 'auto' }}>Queda: <Badge estado={pagada || d.linea_id ? (pagada ? 'pagada' : 'impaga') : 'impaga'} />{d.linea_id && !pagada && <span style={{ fontSize: 11, color: '#888' }}> (o según los pagos de la rendición)</span>}</span>
         </div>
-      </div>
+      </div>}
 
       <Campo label="Notas"><Input value={d.notas || ''} onChange={set('notas')} /></Campo>
       <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
         <Boton variante="secundario" onClick={onCerrar}>Cancelar</Boton>
-        <Boton onClick={guardar} disabled={guardando || leyendo}>{guardando ? 'Guardando…' : 'Guardar factura'}</Boton>
+        <Boton onClick={guardar} disabled={guardando || leyendo}>{guardando ? 'Guardando…' : `Guardar ${d.clase === 'factura' ? 'factura' : 'nota'}`}</Boton>
       </div>
     </Modal>
   );
@@ -284,6 +308,7 @@ function ModalVarias({ archivosIniciales, socios, clientes, onCerrar, onGuardado
             estado: r.duplicada ? 'duplicada' : 'lista', incluir: !r.duplicada, archivo_url: r.archivo_url,
             emisor_leido: r.emisor_leido,
             d: {
+              clase: x.clase || 'factura',
               socio_id: x.socio_id ? String(x.socio_id) : '', tipo_comprobante: x.tipo_comprobante || 'C',
               punto_venta: x.punto_venta ?? '', numero: x.numero ?? '', fecha: x.fecha || '',
               cliente_id: x.cliente_id ? String(x.cliente_id) : '', cliente_nombre: x.cliente_nombre || '', cliente_cuit: x.cliente_cuit || '',
@@ -363,6 +388,10 @@ function ModalVarias({ archivosIniciales, socios, clientes, onCerrar, onGuardado
                       </td>
                       <td style={td}>
                         <span style={{ display: 'flex', gap: 3 }}>
+                          <Select value={f.d.clase} onChange={e => setD(i, 'clase', e.target.value)} title="Factura / nota de crédito / nota de débito"
+                            style={{ ...chico, width: 52, color: f.d.clase === 'nota_credito' ? '#4527a0' : undefined, fontWeight: f.d.clase !== 'factura' ? 600 : 400 }}>
+                            <option value="factura">FC</option><option value="nota_credito">NC</option><option value="nota_debito">ND</option>
+                          </Select>
                           <Select value={f.d.tipo_comprobante} onChange={e => setD(i, 'tipo_comprobante', e.target.value)} style={{ ...chico, width: 48 }}>{['A', 'B', 'C', 'E', 'M'].map(t => <option key={t}>{t}</option>)}</Select>
                           <Input type="number" value={f.d.punto_venta} onChange={e => setD(i, 'punto_venta', e.target.value)} style={{ ...chico, width: 52 }} />
                           <Input type="number" value={f.d.numero} onChange={e => setD(i, 'numero', e.target.value)} style={{ ...chico, width: 80 }} />
@@ -491,7 +520,7 @@ export default function Facturas() {
   }, []);
 
   const borrar = async (f) => {
-    if (!window.confirm(`¿Borrar la factura ${f.numero_texto} de ${f.socio_nombre}?`)) return;
+    if (!window.confirm(`¿Borrar ${f.clase_texto.toLowerCase()} ${f.numero_texto} de ${f.socio_nombre}?`)) return;
     try { await del(`/facturas/${f.id}`); cargar(); } catch (err) { setError(err.message); }
   };
   // Totales en pesos (las de dólares, a su tipo de cambio)
@@ -512,7 +541,7 @@ export default function Facturas() {
         accion={<div style={{ display: 'flex', gap: 8 }}>
           <Boton variante="secundario" onClick={() => setModal({ tipo: 'config' })}>Datos fiscales</Boton>
           <Boton variante="secundario" onClick={() => setModal({ tipo: 'varias', archivos: [] })}>Subir varias</Boton>
-          <Boton onClick={() => setModal({ tipo: 'factura' })}>+ Factura</Boton>
+          <Boton onClick={() => setModal({ tipo: 'factura' })}>+ Factura o nota</Boton>
         </div>} />
       <AlertaError mensaje={error} onCerrar={() => setError('')} />
 
@@ -539,7 +568,7 @@ export default function Facturas() {
         </Select>
         <span style={{ fontSize: 12, color: '#999' }}>Podés arrastrar varias facturas a esta pantalla</span>
         <span style={{ marginLeft: 'auto', fontSize: 13, display: 'flex', gap: 16 }}>
-          <span>{facturas.length} facturas · <strong>{fmt(tot('total_ars'))}</strong></span>
+          <span>{facturas.length} comprobantes · neto de notas de crédito <strong>{fmt(tot('total_ars'))}</strong></span>
           <span style={{ color: '#b71c1c' }}>Impagas: <strong>{fmt(tot('total_ars', 'impaga') + tot('total_ars', 'parcial'))}</strong></span>
         </span>
       </div>
@@ -552,18 +581,20 @@ export default function Facturas() {
             <th style={th}>Estado</th><th style={th}>Vinculada a</th><th style={th} />
           </tr></thead>
           <tbody>
-            {facturas.length === 0 && <tr><td colSpan={10} style={{ ...td, textAlign: 'center', color: '#999', padding: 28 }}>No hay facturas cargadas{filtro.socio_id || filtro.estado || filtro.anio ? ' con esos filtros' : ''}.</td></tr>}
+            {facturas.length === 0 && <tr><td colSpan={10} style={{ ...td, textAlign: 'center', color: '#999', padding: 28 }}>No hay comprobantes cargados{filtro.socio_id || filtro.estado || filtro.anio ? ' con esos filtros' : ''}.</td></tr>}
             {facturas.map(f => (
               <tr key={f.id} onClick={() => setModal({ tipo: 'factura', factura: f })} style={{ cursor: 'pointer' }}>
                 <td style={td}>{fmtF(f.fecha)}</td><td style={td}>{f.socio_nombre}</td>
                 <td style={td} onClick={e => e.stopPropagation()}>
+                  {f.clase !== 'factura' && <span style={{ fontSize: 11, fontWeight: 600, color: '#4527a0', marginRight: 4 }}>{SIGLA[f.clase]}</span>}
                   {f.archivo_url ? <a href={f.archivo_url} target="_blank" rel="noreferrer">{f.numero_texto}</a> : f.numero_texto}
+                  {f.factura_ajustada && <div style={{ fontSize: 11, color: '#888' }}>ajusta {f.factura_ajustada}</div>}
                 </td>
                 <td style={{ ...td, whiteSpace: 'normal', maxWidth: 260 }}>{f.cliente_nombre || '—'}{f.proyecto_nombre && <span style={{ color: '#888' }}> · {f.proyecto_nombre}</span>}</td>
-                <td style={{ ...td, ...der }}>{fmt(f.neto, f.moneda)}</td>
-                <td style={{ ...td, ...der, color: '#777' }}>{f.iva ? fmt(f.iva, f.moneda) : '—'}</td>
-                <td style={{ ...td, ...der, fontWeight: 600 }}>
-                  {fmt(f.total, f.moneda)}
+                <td style={{ ...td, ...der, color: f.signo < 0 ? '#4527a0' : undefined }}>{f.signo < 0 ? '−' : ''}{fmt(f.neto, f.moneda)}</td>
+                <td style={{ ...td, ...der, color: '#777' }}>{f.iva ? `${f.signo < 0 ? '−' : ''}${fmt(f.iva, f.moneda)}` : '—'}</td>
+                <td style={{ ...td, ...der, fontWeight: 600, color: f.signo < 0 ? '#4527a0' : undefined }}>
+                  {f.signo < 0 ? '−' : ''}{fmt(f.total, f.moneda)}
                   {f.moneda === 'USD' && <div style={{ fontSize: 11, fontWeight: 400, color: f.cotizacion ? '#777' : '#b71c1c' }}>{f.cotizacion ? `= ${fmt(f.total_ars)} (TC ${f.cotizacion.toLocaleString('es-AR')})` : 'falta el tipo de cambio'}</div>}
                 </td>
                 <td style={td}><Badge estado={f.estado} />{f.estado === 'pagada' && f.fecha_pago && <span style={{ fontSize: 11, color: '#888' }}> {fmtF(f.fecha_pago)}</span>}</td>

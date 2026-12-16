@@ -26,7 +26,7 @@ function FacturaVinculada({ linea, onCambio, onError }) {
       const n = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
       const socio = c.socios.find(s => n(s.nombre) === n(linea.nombre));
       return socio ? get(`/facturas?socio_id=${socio.id}`) : [];
-    }).then(l => setDisponibles((l || []).filter(f => !f.linea))).catch(() => setDisponibles([]));
+    }).then(l => setDisponibles((l || []).filter(f => !f.linea && f.clase === 'factura'))).catch(() => setDisponibles([]));
   }, [linea.factura, linea.nombre]);
   const vincular = async (id, lineaId) => { try { await put(`/facturas/${id}/linea`, { linea_id: lineaId }); onCambio(); } catch (err) { onError(err.message); } };
   return (
