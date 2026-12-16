@@ -69,9 +69,15 @@ function asegurarEsquema() {
           notas            TEXT,
           created_at       TIMESTAMPTZ DEFAULT NOW()
         );
-        CREATE UNIQUE INDEX IF NOT EXISTS facturas_unica
-          ON facturas (socio_id, tipo_comprobante, punto_venta, numero) WHERE numero IS NOT NULL;
         ALTER TABLE facturas ADD COLUMN IF NOT EXISTS cotizacion NUMERIC(14,4);
+        -- Clase de comprobante: factura, nota de crédito (resta) o nota de débito (suma).
+        -- Las notas pueden indicar la factura que ajustan.
+        ALTER TABLE facturas ADD COLUMN IF NOT EXISTS clase TEXT NOT NULL DEFAULT 'factura';
+        ALTER TABLE facturas ADD COLUMN IF NOT EXISTS factura_ajustada_id UUID REFERENCES facturas(id) ON DELETE SET NULL;
+        -- La numeración de las notas es independiente de la de las facturas
+        DROP INDEX IF EXISTS facturas_unica;
+        CREATE UNIQUE INDEX IF NOT EXISTS facturas_unica_clase
+          ON facturas (socio_id, clase, tipo_comprobante, punto_venta, numero) WHERE numero IS NOT NULL;
         CREATE TABLE IF NOT EXISTS facturas_ingresos (
           factura_id UUID NOT NULL REFERENCES facturas(id) ON DELETE CASCADE,
           ingreso_id ${tipo('ingresos')} NOT NULL${hay('ingresos') ? ' REFERENCES ingresos(id) ON DELETE CASCADE' : ''},
@@ -113,6 +119,8 @@ function separarNumero(texto) {
   const solo = t.match(/(\d{1,8})\s*$/);
   return { tipo_comprobante: tipo, punto_venta: null, numero: solo ? Number(solo[1]) : null };
 }
+const CLASES = { factura: 'Factura', nota_credito: 'Nota de crédito', nota_debito: 'Nota de débito' };
+const SIGNO = `(CASE WHEN clase = 'nota_credito' THEN -1 ELSE 1 END)`;
 const textoNumero = (f) => (f.numero
   ? `${f.tipo_comprobante || ''} ${String(f.punto_venta || 0).padStart(4, '0')}-${String(f.numero).padStart(8, '0')}`.trim()
   : 'sin número');
@@ -145,6 +153,7 @@ async function listarFacturas(filtros = {}) {
      LEFT JOIN clientes cl ON cl.id = f.cliente_id
      LEFT JOIN proyectos pr ON pr.id = f.proyecto_id
      LEFT JOIN rendicion_honorarios_socios l ON l.id = f.linea_id
+     LEFT JOIN LATERAL (SELECT tipo_comprobante AS aj_tipo, punto_venta AS aj_pv, numero AS aj_num FROM facturas x WHERE x.id = f.factura_ajustada_id) aj ON TRUE
      LEFT JOIN rendiciones r ON r.id = l.rendicion_id
      WHERE ${cond.join(' AND ')}
      ORDER BY f.fecha DESC, f.numero DESC NULLS LAST`, params);
@@ -153,8 +162,10 @@ async function listarFacturas(filtros = {}) {
     const cobradoIngresos = ingresos.reduce((s, i) => s + i.monto, 0);
     const cobradoLinea = Number(f.l_cobrado || 0);
     const total = Number(f.total);
+    const signo = f.clase === 'nota_credito' ? -1 : 1;
     let estado = 'impaga';
-    if (f.pagada_manual || ingresos.length || (f.l_id && (f.l_completo || cobradoLinea >= total - 0.5))) estado = 'pagada';
+    if (f.clase === 'nota_credito') estado = 'nota_credito';
+    else if (f.pagada_manual || ingresos.length || (f.l_id && (f.l_completo || cobradoLinea >= total - 0.5))) estado = 'pagada';
     else if (cobradoLinea > 0) estado = 'parcial';
     const fechaPago = f.fecha_pago || ingresos.at(-1)?.fecha || null;
     return {
@@ -162,11 +173,14 @@ async function listarFacturas(filtros = {}) {
       tipo_comprobante: f.tipo_comprobante, punto_venta: f.punto_venta, numero: f.numero, numero_texto: textoNumero(f),
       fecha: f.fecha, cliente_id: f.cliente_id, cliente_nombre: f.cliente_razon || f.cliente_nombre, cliente_cuit: f.cliente_cuit,
       proyecto_id: f.proyecto_id, proyecto_nombre: f.proyecto_nombre, descripcion: f.descripcion,
+      clase: f.clase, clase_texto: CLASES[f.clase] || 'Factura', signo,
+      factura_ajustada_id: f.factura_ajustada_id, factura_ajustada: f.aj_tipo ? textoNumero({ tipo_comprobante: f.aj_tipo, punto_venta: f.aj_pv, numero: f.aj_num }) : null,
       moneda: f.moneda, neto: Number(f.neto), iva: Number(f.iva), total,
       // Las facturas en dólares traen el tipo de cambio: lo que cuenta en pesos es total × cotización
       cotizacion: f.cotizacion == null ? null : Number(f.cotizacion),
-      total_ars: f.moneda === 'USD' ? r2(total * Number(f.cotizacion || 0)) : total,
-      iva_ars: f.moneda === 'USD' ? r2(Number(f.iva) * Number(f.cotizacion || 0)) : Number(f.iva),
+      // Con signo: las notas de crédito restan
+      total_ars: signo * (f.moneda === 'USD' ? r2(total * Number(f.cotizacion || 0)) : total),
+      iva_ars: signo * (f.moneda === 'USD' ? r2(Number(f.iva) * Number(f.cotizacion || 0)) : Number(f.iva)),
       archivo_url: f.archivo_url, notas: f.notas, pagada_manual: f.pagada_manual, fecha_pago: fechaPago,
       linea: f.l_id ? { id: f.l_id, rendicion_id: f.rendicion_id, rendicion: `${f.rendicion_tipo}${f.rendicion_numero}`, total: Number(f.l_total), cobrado: cobradoLinea, completo: f.l_completo } : null,
       ingresos, cobrado: r2(cobradoIngresos + cobradoLinea),
@@ -177,7 +191,7 @@ async function listarFacturas(filtros = {}) {
 
 router.get('/', envolver(async (req, res) => {
   let lista = await listarFacturas(req.query);
-  if (req.query.estado === 'impagas') lista = lista.filter(f => f.estado !== 'pagada');
+  if (req.query.estado === 'impagas') lista = lista.filter(f => f.estado === 'impaga' || f.estado === 'parcial');
   if (req.query.estado === 'pagadas') lista = lista.filter(f => f.estado === 'pagada');
   res.json(lista);
 }));
@@ -255,10 +269,11 @@ router.get('/resumen', envolver(async (req, res) => {
   // Para el monotributo cuenta lo facturado (devengado), cobrado o no. Las facturas en
   // dólares se suman en pesos con el tipo de cambio que figura en la factura.
   const { rows: facturas } = await query(
+    // Las notas de crédito restan (y su IVA también)
     `SELECT socio_id, to_char(fecha, 'YYYY-MM-DD') AS fecha, moneda, (moneda = 'USD' AND cotizacion IS NULL) AS sin_cotizacion,
-            (neto * CASE WHEN moneda = 'USD' THEN COALESCE(cotizacion, 0) ELSE 1 END)::float AS neto,
-            (iva * CASE WHEN moneda = 'USD' THEN COALESCE(cotizacion, 0) ELSE 1 END)::float AS iva,
-            (total * CASE WHEN moneda = 'USD' THEN COALESCE(cotizacion, 0) ELSE 1 END)::float AS total
+            (neto * CASE WHEN moneda = 'USD' THEN COALESCE(cotizacion, 0) ELSE 1 END * ${SIGNO})::float AS neto,
+            (iva * CASE WHEN moneda = 'USD' THEN COALESCE(cotizacion, 0) ELSE 1 END * ${SIGNO})::float AS iva,
+            (total * CASE WHEN moneda = 'USD' THEN COALESCE(cotizacion, 0) ELSE 1 END * ${SIGNO})::float AS total
      FROM facturas WHERE fecha >= $1`, [ymd(desdeTodo)]);
 
   const categoriaPara = (monto) => topes.find(t => monto <= t.tope) || null;
@@ -323,17 +338,19 @@ router.post('/ocr', upload.single('archivo'), envolver(async (req, res) => {
   const { rows: clientes } = await query(`SELECT id, nombre_razon_social, cuit FROM clientes`);
   const cliente = clientes.find(c => c.cuit && soloDigitos(c.cuit) && soloDigitos(c.cuit) === soloDigitos(leido.cuit_receptor))
     || clientes.find(c => leido.receptor && normalizar(c.nombre_razon_social) === normalizar(leido.receptor));
-  // ¿Ya está cargada? (mismo socio, tipo, punto de venta y número)
+  const clase = CLASES[leido.tipo_documento] ? leido.tipo_documento : 'factura';
+  // ¿Ya está cargado? (mismo socio, clase, tipo, punto de venta y número)
   let duplicada = null;
   if (socio && num.numero) {
     const { rows: [dup] } = await query(
-      `SELECT id FROM facturas WHERE socio_id = $1 AND tipo_comprobante = $2 AND punto_venta IS NOT DISTINCT FROM $3 AND numero = $4`,
-      [socio.id, num.tipo_comprobante || (Number(leido.iva) > 0 ? 'A' : 'C'), num.punto_venta, num.numero]);
+      `SELECT id FROM facturas WHERE socio_id = $1 AND clase = $2 AND tipo_comprobante = $3 AND punto_venta IS NOT DISTINCT FROM $4 AND numero = $5`,
+      [socio.id, clase, num.tipo_comprobante || (Number(leido.iva) > 0 ? 'A' : 'C'), num.punto_venta, num.numero]);
     duplicada = dup?.id || null;
   }
   res.json({
     archivo_url, duplicada,
     datos: {
+      clase,
       socio_id: socio?.id || null,
       tipo_comprobante: num.tipo_comprobante || (Number(leido.iva) > 0 ? 'A' : 'C'),
       punto_venta: num.punto_venta, numero: num.numero,
@@ -390,6 +407,8 @@ function datosFactura(b) {
   if (!(total > 0)) return { error: 'Falta el total de la factura' };
   if (b.moneda === 'USD' && !(Number(b.cotizacion) > 0)) return { error: 'Las facturas en dólares necesitan el tipo de cambio que figura en la factura' };
   return {
+    clase: CLASES[b.clase] ? b.clase : 'factura',
+    factura_ajustada_id: b.clase && b.clase !== 'factura' ? (b.factura_ajustada_id || null) : null,
     socio_id: b.socio_id, tipo_comprobante: String(b.tipo_comprobante || 'C').toUpperCase().slice(0, 2),
     punto_venta: b.punto_venta === '' || b.punto_venta == null ? null : Number(b.punto_venta),
     numero: b.numero === '' || b.numero == null ? null : Number(b.numero),
@@ -404,7 +423,7 @@ function datosFactura(b) {
   };
 }
 const COLS = ['socio_id', 'tipo_comprobante', 'punto_venta', 'numero', 'fecha', 'cliente_id', 'cliente_nombre', 'cliente_cuit',
-  'proyecto_id', 'descripcion', 'moneda', 'neto', 'iva', 'total', 'archivo_url', 'notas', 'pagada_manual', 'fecha_pago', 'linea_id', 'cotizacion'];
+  'proyecto_id', 'descripcion', 'moneda', 'neto', 'iva', 'total', 'archivo_url', 'notas', 'pagada_manual', 'fecha_pago', 'linea_id', 'cotizacion', 'clase', 'factura_ajustada_id'];
 
 // Si la factura se vincula a un renglón de rendición, el renglón toma su número y fecha
 async function copiarARenglon(client, d) {
@@ -421,8 +440,8 @@ async function guardarIngresos(client, facturaId, ingresoIds) {
   }
 }
 const errorDuplicada = (err) => err.code === '23505'
-  ? (err.constraint === 'facturas_unica' || /facturas_unica/.test(err.message)
-    ? 'Esa factura ya está cargada (mismo socio, tipo y número)'
+  ? (/facturas_unica/.test(err.constraint || err.message)
+    ? 'Ese comprobante ya está cargado (mismo socio, clase, tipo y número)'
     : 'Ese renglón de rendición ya tiene otra factura vinculada')
   : null;
 
