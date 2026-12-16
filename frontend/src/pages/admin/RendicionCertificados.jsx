@@ -16,6 +16,39 @@ const chico = { padding: '4px 6px', fontSize: 12 };
 const fmtF = (f) => (f ? String(f).slice(0, 10).split('-').reverse().join('/') : '—');
 const hoy = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Cordoba' });
 
+// Factura del módulo Facturas vinculada al renglón (con link al PDF), o elegir una ya subida
+function FacturaVinculada({ linea, onCambio, onError }) {
+  const navigate = useNavigate();
+  const [disponibles, setDisponibles] = useState(null);
+  useEffect(() => {
+    if (linea.factura) return;
+    get('/facturas/config').then(c => {
+      const n = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+      const socio = c.socios.find(s => n(s.nombre) === n(linea.nombre));
+      return socio ? get(`/facturas?socio_id=${socio.id}`) : [];
+    }).then(l => setDisponibles((l || []).filter(f => !f.linea))).catch(() => setDisponibles([]));
+  }, [linea.factura, linea.nombre]);
+  const vincular = async (id, lineaId) => { try { await put(`/facturas/${id}/linea`, { linea_id: lineaId }); onCambio(); } catch (err) { onError(err.message); } };
+  return (
+    <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 10, flexWrap: 'wrap' }}>
+      <strong style={{ fontSize: 12, color: '#555', width: 60 }}>Factura</strong>
+      {linea.factura ? <>
+        {linea.factura.archivo_url
+          ? <a href={linea.factura.archivo_url} target="_blank" rel="noreferrer" style={{ fontWeight: 600 }}>📄 {linea.factura.numero_texto}</a>
+          : <strong>{linea.factura.numero_texto}</strong>}
+        <span style={{ color: '#666' }}>{fmtF(linea.factura.fecha)} · total {fmtMon(linea.factura.total, 'ARS')}</span>
+        <button type="button" onClick={() => vincular(linea.factura.id, null)} style={{ border: 'none', background: 'none', color: '#b71c1c', cursor: 'pointer', fontSize: 12 }}>desvincular</button>
+      </> : <>
+        <Select value="" onChange={e => e.target.value && vincular(e.target.value, linea.id)} style={{ ...chico, width: 320 }}>
+          <option value="">{disponibles === null ? 'Buscando facturas…' : disponibles.length ? 'Vincular una factura ya subida…' : 'No hay facturas sin vincular de este socio'}</option>
+          {(disponibles || []).map(f => <option key={f.id} value={f.id}>{f.numero_texto} · {fmtF(f.fecha)} · {fmtMon(f.total, f.moneda)}</option>)}
+        </Select>
+        <button type="button" onClick={() => navigate('/admin/facturas')} style={{ border: 'none', background: 'none', color: '#1565c0', cursor: 'pointer', fontSize: 12 }}>subir en Facturas</button>
+      </>}
+    </div>
+  );
+}
+
 // Cobros de una factura: lista + alta (con un ingreso ya cargado o a mano)
 function Cobros({ linea, moneda, proyectoId, onCambio, onError, cambiarLinea }) {
   const [ingresos, setIngresos] = useState(null);
@@ -33,8 +66,9 @@ function Cobros({ linea, moneda, proyectoId, onCambio, onError, cambiarLinea }) 
   const cambiarCompleto = async (v) => { try { await put(`/honorarios/lineas/${linea.id}`, { cobro_completo: v }); onCambio(); } catch (err) { onError(err.message); } };
   return (
     <div style={{ background: '#f8f9fb', padding: '10px 12px 12px 36px', fontSize: 13 }}>
-      <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 10, flexWrap: 'wrap' }}>
-        <strong style={{ fontSize: 12, color: '#555', width: 60 }}>Factura</strong>
+      <FacturaVinculada linea={linea} onCambio={onCambio} onError={onError} />
+      {!linea.factura && <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 10, flexWrap: 'wrap' }}>
+        <strong style={{ fontSize: 12, color: '#555', width: 60 }}>o a mano</strong>
         {!linea.sin_factura && <>
           <Input key={`n-${linea.numero_factura}`} placeholder="N° de factura" defaultValue={linea.numero_factura || ''}
             onBlur={e => e.target.value !== (linea.numero_factura || '') && cambiarLinea(linea, { numero_factura: e.target.value })} style={{ ...chico, width: 170 }} />
@@ -44,7 +78,7 @@ function Cobros({ linea, moneda, proyectoId, onCambio, onError, cambiarLinea }) 
         <label style={{ fontSize: 12, color: '#666', display: 'flex', gap: 4, alignItems: 'center', cursor: 'pointer' }}>
           <input type="checkbox" checked={linea.sin_factura} onChange={e => cambiarLinea(linea, { sin_factura: e.target.checked })} /> No se factura
         </label>
-      </div>
+      </div>}
       <strong style={{ fontSize: 12, color: '#555', display: 'block', marginBottom: 6 }}>Pagos recibidos</strong>
       {linea.cobros.length === 0 && <p style={{ margin: '0 0 8px', color: '#888' }}>Todavía no hay pagos de esta factura.</p>}
       {linea.cobros.map(c => (
@@ -230,7 +264,9 @@ export default function RendicionCertificados({ rendicion, id }) {
                     <td style={{ ...td, ...der, color: '#666' }}>{l.aplica_iva ? m(l.monto_iva) : '—'}</td>
                     <td style={{ ...td, ...der, fontWeight: 600 }}>{m(l.monto_total)}</td>
                     <td style={{ ...td, fontSize: 12, color: l.sin_factura ? '#8a6d00' : l.numero_factura ? '#333' : '#bbb' }}>
-                      {l.sin_factura ? 'Sin factura' : l.numero_factura ? `${l.numero_factura}${l.fecha_factura ? ` · ${fmtF(l.fecha_factura)}` : ''}` : 'sin cargar'}
+                      {l.factura?.archivo_url
+                        ? <a href={l.factura.archivo_url} target="_blank" rel="noreferrer">📄 {l.factura.numero_texto}</a>
+                        : l.sin_factura ? 'Sin factura' : l.numero_factura ? `${l.numero_factura}${l.fecha_factura ? ` · ${fmtF(l.fecha_factura)}` : ''}` : 'sin cargar'}
                     </td>
                     <td style={{ ...td, ...der }}>{l.cobrado ? m(l.cobrado) : '—'}</td>
                     <td style={{ ...td, ...der, color: l.retenciones < -0.005 ? '#b71c1c' : '#8a6d00' }} title={l.retenciones < -0.005 ? 'Se cargó más de lo facturado: revisá los pagos' : undefined}>
