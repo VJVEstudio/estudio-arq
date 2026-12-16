@@ -20,7 +20,8 @@ async function leerComprobante(buffer, mimeType) {
   "monto_neto": número (monto neto sin impuestos, solo el número, sin símbolos),
   "iva": número (monto de IVA discriminado, 0 si no aplica),
   "iibb": número (monto de IIBB u otras retenciones/percepciones discriminadas, 0 si no aplica),
-  "monto_total": número (total final con impuestos incluidos)
+  "monto_total": número (total final con impuestos incluidos),
+  "tipo_cambio": número (si el comprobante está en dólares u otra moneda extranjera, el tipo de cambio a pesos que figura en él; 0 si no figura)
 }
 
 Si no podés determinar algún campo con certeza, usá null para texto o 0 para números. Respondé ÚNICAMENTE con el JSON, sin marcadores de código ni texto adicional.`;

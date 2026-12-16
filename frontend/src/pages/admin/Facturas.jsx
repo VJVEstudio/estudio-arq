@@ -57,6 +57,7 @@ function TarjetaSocio({ s, recat }) {
           </table>
           <p style={{ margin: '4px 0 0', color: '#888' }}>Es el IVA de sus facturas (débito fiscal). Lo que se paga es eso menos el IVA de sus compras (crédito fiscal).</p>
         </details>
+        {s.facturas_en_dolares > 0 && <p style={{ margin: '6px 0 0', fontSize: 11, color: '#b71c1c' }}>⚠ {s.facturas_en_dolares} factura(s) en dólares sin tipo de cambio: no se suman hasta cargarlo.</p>}
         {!s.cuit && <p style={{ margin: '6px 0 0', fontSize: 11, color: '#8a6d00' }}>Cargá su CUIT en «Datos fiscales» para ver la fecha exacta de vencimiento.</p>}
       </div>
     );
@@ -92,7 +93,7 @@ function TarjetaSocio({ s, recat }) {
         <p style={{ margin: '6px 0 0', fontSize: 12, color: '#777' }}>
           Últimos 12 meses (desde {fmtF(s.desde_12_meses)}): {fmt0(s.total_12_meses)} → cat. {s.categoria_12_meses || '—'}
         </p>
-        {s.facturas_en_dolares > 0 && <p style={{ margin: '4px 0 0', fontSize: 11, color: '#8a6d00' }}>Tiene {s.facturas_en_dolares} factura(s) en dólares que no se suman.</p>}
+        {s.facturas_en_dolares > 0 && <p style={{ margin: '4px 0 0', fontSize: 11, color: '#b71c1c' }}>⚠ {s.facturas_en_dolares} factura(s) en dólares sin tipo de cambio: no se suman hasta cargarlo.</p>}
       </div>
     </div>
   );
@@ -103,10 +104,11 @@ function ModalFactura({ factura, socios, clientes, proyectos, onCerrar, onGuarda
   const [d, setD] = useState(() => factura ? {
     ...factura, cliente_id: factura.cliente_id || '', proyecto_id: factura.proyecto_id || '',
     punto_venta: factura.punto_venta ?? '', numero: factura.numero ?? '', linea_id: factura.linea?.id || '',
+    cotizacion: factura.cotizacion ? String(factura.cotizacion) : '',
     ingreso_ids: factura.ingresos.map(i => String(i.id)), fecha_pago: factura.pagada_manual ? (factura.fecha_pago || '') : '',
   } : {
     socio_id: '', tipo_comprobante: 'C', punto_venta: '', numero: '', fecha: hoy(), cliente_id: '', cliente_nombre: '', cliente_cuit: '',
-    proyecto_id: '', descripcion: '', moneda: 'ARS', neto: '', iva: '', total: '', archivo_url: '', notas: '',
+    proyecto_id: '', descripcion: '', moneda: 'ARS', cotizacion: '', neto: '', iva: '', total: '', archivo_url: '', notas: '',
     pagada_manual: false, fecha_pago: '', linea_id: '', ingreso_ids: [],
   });
   const [leyendo, setLeyendo] = useState(false);
@@ -135,6 +137,7 @@ function ModalFactura({ factura, socios, clientes, proyectos, onCerrar, onGuarda
         punto_venta: x.punto_venta ?? '', numero: x.numero ?? '', fecha: x.fecha || v.fecha,
         cliente_id: x.cliente_id ? String(x.cliente_id) : '', cliente_nombre: x.cliente_nombre || '', cliente_cuit: x.cliente_cuit || '',
         descripcion: x.descripcion || '', moneda: x.moneda, neto: String(x.neto || ''), iva: String(x.iva || ''), total: String(x.total || ''),
+        cotizacion: x.cotizacion ? String(x.cotizacion) : '',
       }));
       setAviso(x.socio_id ? 'Leída. Revisá los datos antes de guardar.' : `Leída, pero no reconocí al emisor (${r.emisor_leido || '—'} ${r.cuit_emisor_leido || ''}): elegí el socio. Con su CUIT en «Datos fiscales» se reconoce solo.`);
     } catch (err) { setError(err.message); }
@@ -192,13 +195,19 @@ function ModalFactura({ factura, socios, clientes, proyectos, onCerrar, onGuarda
         </Campo>
         <Campo label="Concepto"><Input value={d.descripcion || ''} onChange={set('descripcion')} /></Campo>
       </div>
-      <div style={{ display: 'grid', gridTemplateColumns: '0.7fr 1fr 1fr 1fr', gap: 10 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: d.moneda === 'USD' ? '0.7fr 0.9fr 1fr 1fr 1fr' : '0.7fr 1fr 1fr 1fr', gap: 10 }}>
         <Campo label="Moneda"><Select value={d.moneda} onChange={set('moneda')}><option value="ARS">Pesos</option><option value="USD">Dólares</option></Select></Campo>
+        {d.moneda === 'USD' && <Campo label="Tipo de cambio *"><Input type="number" min="0" step="0.01" value={d.cotizacion} onChange={set('cotizacion')} placeholder="el de la factura" /></Campo>}
         <Campo label="Neto"><Input type="number" min="0" step="0.01" value={d.neto} onChange={set('neto')} /></Campo>
         <Campo label="IVA"><Input type="number" min="0" step="0.01" value={d.iva} onChange={set('iva')} /></Campo>
         <Campo label="Total *"><Input type="number" min="0" step="0.01" value={d.total} onChange={set('total')} /></Campo>
       </div>
 
+      {d.moneda === 'USD' && Number(d.total) > 0 && Number(d.cotizacion) > 0 && (
+        <p style={{ margin: '-6px 0 12px', fontSize: 13, color: '#444' }}>
+          En pesos: <strong>{fmt(Number(d.total) * Number(d.cotizacion))}</strong>{Number(d.iva) > 0 && <> (IVA {fmt(Number(d.iva) * Number(d.cotizacion))})</>} — es lo que suma para el monotributo y el IVA.
+        </p>
+      )}
       {/* Vínculos y pago */}
       <div style={{ background: '#f8f9fb', border: '1px solid #e6e8ee', borderRadius: 10, padding: 12, marginBottom: 12 }}>
         <p style={{ margin: '0 0 8px', fontSize: 13, fontWeight: 600 }}>Rendición de honorarios</p>
@@ -329,7 +338,8 @@ export default function Facturas() {
     if (!window.confirm(`¿Borrar la factura ${f.numero_texto} de ${f.socio_nombre}?`)) return;
     try { await del(`/facturas/${f.id}`); cargar(); } catch (err) { setError(err.message); }
   };
-  const tot = (k, estado) => facturas.filter(f => f.moneda === 'ARS' && (!estado || f.estado === estado)).reduce((s, f) => s + f[k], 0);
+  // Totales en pesos (las de dólares, a su tipo de cambio)
+  const tot = (k, estado) => facturas.filter(f => !estado || f.estado === estado).reduce((s, f) => s + f[k], 0);
   const anios = [...new Set([new Date().getFullYear(), new Date().getFullYear() - 1, new Date().getFullYear() - 2])];
 
   return (
@@ -363,8 +373,8 @@ export default function Facturas() {
           <option value="">Todas las fechas</option>{anios.map(a => <option key={a} value={a}>{a}</option>)}
         </Select>
         <span style={{ marginLeft: 'auto', fontSize: 13, display: 'flex', gap: 16 }}>
-          <span>{facturas.length} facturas · <strong>{fmt(tot('total'))}</strong></span>
-          <span style={{ color: '#b71c1c' }}>Impagas: <strong>{fmt(tot('total', 'impaga') + tot('total', 'parcial'))}</strong></span>
+          <span>{facturas.length} facturas · <strong>{fmt(tot('total_ars'))}</strong></span>
+          <span style={{ color: '#b71c1c' }}>Impagas: <strong>{fmt(tot('total_ars', 'impaga') + tot('total_ars', 'parcial'))}</strong></span>
         </span>
       </div>
 
@@ -386,7 +396,10 @@ export default function Facturas() {
                 <td style={{ ...td, whiteSpace: 'normal', maxWidth: 260 }}>{f.cliente_nombre || '—'}{f.proyecto_nombre && <span style={{ color: '#888' }}> · {f.proyecto_nombre}</span>}</td>
                 <td style={{ ...td, ...der }}>{fmt(f.neto, f.moneda)}</td>
                 <td style={{ ...td, ...der, color: '#777' }}>{f.iva ? fmt(f.iva, f.moneda) : '—'}</td>
-                <td style={{ ...td, ...der, fontWeight: 600 }}>{fmt(f.total, f.moneda)}</td>
+                <td style={{ ...td, ...der, fontWeight: 600 }}>
+                  {fmt(f.total, f.moneda)}
+                  {f.moneda === 'USD' && <div style={{ fontSize: 11, fontWeight: 400, color: f.cotizacion ? '#777' : '#b71c1c' }}>{f.cotizacion ? `= ${fmt(f.total_ars)} (TC ${f.cotizacion.toLocaleString('es-AR')})` : 'falta el tipo de cambio'}</div>}
+                </td>
                 <td style={td}><Badge estado={f.estado} />{f.estado === 'pagada' && f.fecha_pago && <span style={{ fontSize: 11, color: '#888' }}> {fmtF(f.fecha_pago)}</span>}</td>
                 <td style={{ ...td, fontSize: 12 }} onClick={e => e.stopPropagation()}>
                   {f.linea && <button type="button" onClick={() => navigate(`/admin/rendiciones/${f.linea.rendicion_id}`)} style={{ border: 'none', background: '#e3f2fd', color: '#0d47a1', borderRadius: 10, padding: '1px 8px', fontSize: 12, cursor: 'pointer', marginRight: 6 }}>{f.linea.rendicion}</button>}

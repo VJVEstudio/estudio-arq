@@ -71,6 +71,7 @@ function asegurarEsquema() {
         );
         CREATE UNIQUE INDEX IF NOT EXISTS facturas_unica
           ON facturas (socio_id, tipo_comprobante, punto_venta, numero) WHERE numero IS NOT NULL;
+        ALTER TABLE facturas ADD COLUMN IF NOT EXISTS cotizacion NUMERIC(14,4);
         CREATE TABLE IF NOT EXISTS facturas_ingresos (
           factura_id UUID NOT NULL REFERENCES facturas(id) ON DELETE CASCADE,
           ingreso_id ${tipo('ingresos')} NOT NULL${hay('ingresos') ? ' REFERENCES ingresos(id) ON DELETE CASCADE' : ''},
@@ -162,6 +163,10 @@ async function listarFacturas(filtros = {}) {
       fecha: f.fecha, cliente_id: f.cliente_id, cliente_nombre: f.cliente_razon || f.cliente_nombre, cliente_cuit: f.cliente_cuit,
       proyecto_id: f.proyecto_id, proyecto_nombre: f.proyecto_nombre, descripcion: f.descripcion,
       moneda: f.moneda, neto: Number(f.neto), iva: Number(f.iva), total,
+      // Las facturas en dólares traen el tipo de cambio: lo que cuenta en pesos es total × cotización
+      cotizacion: f.cotizacion == null ? null : Number(f.cotizacion),
+      total_ars: f.moneda === 'USD' ? r2(total * Number(f.cotizacion || 0)) : total,
+      iva_ars: f.moneda === 'USD' ? r2(Number(f.iva) * Number(f.cotizacion || 0)) : Number(f.iva),
       archivo_url: f.archivo_url, notas: f.notas, pagada_manual: f.pagada_manual, fecha_pago: fechaPago,
       linea: f.l_id ? { id: f.l_id, rendicion_id: f.rendicion_id, rendicion: `${f.rendicion_tipo}${f.rendicion_numero}`, total: Number(f.l_total), cobrado: cobradoLinea, completo: f.l_completo } : null,
       ingresos, cobrado: r2(cobradoIngresos + cobradoLinea),
@@ -248,9 +253,12 @@ router.get('/resumen', envolver(async (req, res) => {
   const recat = proximaRecategorizacion(hoy);
   const desdeTodo = new Date(Math.min(desde12.getTime(), recat.desde.getTime()));
   // Para el monotributo cuenta lo facturado (devengado), cobrado o no. Las facturas en
-  // dólares se suman en pesos solo si son en pesos: las de dólares se informan aparte.
+  // dólares se suman en pesos con el tipo de cambio que figura en la factura.
   const { rows: facturas } = await query(
-    `SELECT socio_id, to_char(fecha, 'YYYY-MM-DD') AS fecha, moneda, neto::float, iva::float, total::float
+    `SELECT socio_id, to_char(fecha, 'YYYY-MM-DD') AS fecha, moneda, (moneda = 'USD' AND cotizacion IS NULL) AS sin_cotizacion,
+            (neto * CASE WHEN moneda = 'USD' THEN COALESCE(cotizacion, 0) ELSE 1 END)::float AS neto,
+            (iva * CASE WHEN moneda = 'USD' THEN COALESCE(cotizacion, 0) ELSE 1 END)::float AS iva,
+            (total * CASE WHEN moneda = 'USD' THEN COALESCE(cotizacion, 0) ELSE 1 END)::float AS total
      FROM facturas WHERE fecha >= $1`, [ymd(desdeTodo)]);
 
   const categoriaPara = (monto) => topes.find(t => monto <= t.tope) || null;
@@ -259,8 +267,8 @@ router.get('/resumen', envolver(async (req, res) => {
     recategorizacion: { mes: recat.mes, desde: ymd(recat.desde), hasta: ymd(recat.hasta), vence: recat.vence },
     topes,
     socios: socios.map(s => {
-      const propias = facturas.filter(f => String(f.socio_id) === String(s.id) && f.moneda === 'ARS');
-      const enDolares = facturas.filter(f => String(f.socio_id) === String(s.id) && f.moneda !== 'ARS' && f.fecha >= ymd(desde12)).length;
+      const propias = facturas.filter(f => String(f.socio_id) === String(s.id));
+      const enDolares = propias.filter(f => f.sin_cotizacion && f.fecha >= ymd(desdeTodo)).length;
       const sumar = (desde, hasta) => r2(propias.filter(f => f.fecha >= desde && f.fecha <= hasta).reduce((a, f) => a + f.total, 0));
       const base = { id: s.id, nombre: s.nombre, condicion_fiscal: s.condicion_fiscal, cuit: s.cuit, facturas_en_dolares: enDolares };
       if (s.condicion_fiscal === 'responsable_inscripto') {
@@ -326,6 +334,7 @@ router.post('/ocr', upload.single('archivo'), envolver(async (req, res) => {
       descripcion: leido.descripcion || null,
       moneda: leido.moneda === 'USD' ? 'USD' : 'ARS',
       neto: Number(leido.monto_neto) || 0, iva: Number(leido.iva) || 0, total: Number(leido.monto_total) || 0,
+      cotizacion: Number(leido.tipo_cambio) || null,
     },
     emisor_leido: leido.proveedor || null, cuit_emisor_leido: leido.cuit_emisor || null,
   });
@@ -371,10 +380,12 @@ function datosFactura(b) {
   if (!b.fecha) return { error: 'Falta la fecha' };
   const total = Number(b.total);
   if (!(total > 0)) return { error: 'Falta el total de la factura' };
+  if (b.moneda === 'USD' && !(Number(b.cotizacion) > 0)) return { error: 'Las facturas en dólares necesitan el tipo de cambio que figura en la factura' };
   return {
     socio_id: b.socio_id, tipo_comprobante: String(b.tipo_comprobante || 'C').toUpperCase().slice(0, 2),
     punto_venta: b.punto_venta === '' || b.punto_venta == null ? null : Number(b.punto_venta),
     numero: b.numero === '' || b.numero == null ? null : Number(b.numero),
+    cotizacion: b.moneda === 'USD' ? (Number(b.cotizacion) || null) : null,
     fecha: b.fecha, cliente_id: b.cliente_id || null, cliente_nombre: b.cliente_nombre || null, cliente_cuit: b.cliente_cuit || null,
     proyecto_id: b.proyecto_id || null, descripcion: b.descripcion || null,
     moneda: b.moneda === 'USD' ? 'USD' : 'ARS',
@@ -385,7 +396,7 @@ function datosFactura(b) {
   };
 }
 const COLS = ['socio_id', 'tipo_comprobante', 'punto_venta', 'numero', 'fecha', 'cliente_id', 'cliente_nombre', 'cliente_cuit',
-  'proyecto_id', 'descripcion', 'moneda', 'neto', 'iva', 'total', 'archivo_url', 'notas', 'pagada_manual', 'fecha_pago', 'linea_id'];
+  'proyecto_id', 'descripcion', 'moneda', 'neto', 'iva', 'total', 'archivo_url', 'notas', 'pagada_manual', 'fecha_pago', 'linea_id', 'cotizacion'];
 
 // Si la factura se vincula a un renglón de rendición, el renglón toma su número y fecha
 async function copiarARenglon(client, d) {
