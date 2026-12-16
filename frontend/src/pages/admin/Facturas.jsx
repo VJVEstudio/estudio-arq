@@ -256,6 +256,161 @@ function ModalFactura({ factura, socios, clientes, proyectos, onCerrar, onGuarda
   );
 }
 
+// ── Subir varias facturas a la vez: se leen todas con OCR y se revisan en una tabla ──
+const TIPOS_OK = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'];
+function ModalVarias({ archivosIniciales, socios, clientes, onCerrar, onGuardado }) {
+  const [filas, setFilas] = useState([]);
+  const [arrastrando, setArrastrando] = useState(false);
+  const [guardando, setGuardando] = useState(false);
+  const [resultado, setResultado] = useState(null);
+
+  const cambiar = (i, campos) => setFilas(fs => fs.map((f, j) => (j === i ? { ...f, ...campos } : f)));
+  const agregar = useCallback(async (lista) => {
+    const archivos = [...lista].filter(a => TIPOS_OK.includes(a.type));
+    if (!archivos.length) return;
+    let base = 0;
+    setFilas(fs => { base = fs.length; return [...fs, ...archivos.map(a => ({ nombre: a.name, estado: 'leyendo' }))]; });
+    // De a dos por vez, para no saturar el OCR
+    const cola = archivos.map((a, k) => [a, k]);
+    const trabajar = async () => {
+      while (cola.length) {
+        const [archivo, k] = cola.shift();
+        const i = base + k;
+        try {
+          const fd = new FormData(); fd.append('archivo', archivo);
+          const r = await enviarForm('/facturas/ocr', fd);
+          const x = r.datos;
+          cambiar(i, {
+            estado: r.duplicada ? 'duplicada' : 'lista', incluir: !r.duplicada, archivo_url: r.archivo_url,
+            emisor_leido: r.emisor_leido,
+            d: {
+              socio_id: x.socio_id ? String(x.socio_id) : '', tipo_comprobante: x.tipo_comprobante || 'C',
+              punto_venta: x.punto_venta ?? '', numero: x.numero ?? '', fecha: x.fecha || '',
+              cliente_id: x.cliente_id ? String(x.cliente_id) : '', cliente_nombre: x.cliente_nombre || '', cliente_cuit: x.cliente_cuit || '',
+              descripcion: x.descripcion || '', moneda: x.moneda, cotizacion: x.cotizacion ? String(x.cotizacion) : '',
+              neto: x.neto, iva: x.iva, total: x.total,
+            },
+          });
+        } catch (err) { cambiar(i, { estado: 'error', error: err.message }); }
+      }
+    };
+    await Promise.all([trabajar(), trabajar()]);
+  }, []);
+  useEffect(() => { if (archivosIniciales?.length) agregar(archivosIniciales); }, [archivosIniciales, agregar]);
+
+  const setD = (i, k, v) => setFilas(fs => fs.map((f, j) => (j === i ? { ...f, d: { ...f.d, [k]: v } } : f)));
+  const faltan = (f) => [
+    !f.d.socio_id && 'socio', !f.d.fecha && 'fecha', !(Number(f.d.total) > 0) && 'total',
+    f.d.moneda === 'USD' && !(Number(f.d.cotizacion) > 0) && 'tipo de cambio',
+  ].filter(Boolean);
+  const aGuardar = filas.filter(f => f.d && f.incluir && f.estado !== 'guardada');
+  const leyendo = filas.some(f => f.estado === 'leyendo');
+  const incompletas = aGuardar.filter(f => faltan(f).length);
+
+  const guardarTodas = async () => {
+    setGuardando(true);
+    let ok = 0;
+    for (const [i, f] of filas.entries()) {
+      if (!f.d || !f.incluir || f.estado === 'guardada' || faltan(f).length) continue;
+      try {
+        await post('/facturas', { ...f.d, archivo_url: f.archivo_url, cliente_id: f.d.cliente_id || null });
+        cambiar(i, { estado: 'guardada' }); ok++;
+      } catch (err) { cambiar(i, { estado: 'error', error: err.message }); }
+    }
+    setGuardando(false);
+    setResultado(ok);
+    if (ok) onGuardado(false);
+  };
+
+  const soltar = (e) => { e.preventDefault(); setArrastrando(false); agregar(e.dataTransfer.files); };
+  const chico = { padding: '4px 6px', fontSize: 12 };
+  const ESTADO_FILA = {
+    leyendo: ['Leyendo…', '#666'], lista: ['Lista', '#1b5e20'], duplicada: ['Ya estaba cargada', '#8a6d00'],
+    error: ['Error', '#b71c1c'], guardada: ['✓ Guardada', '#1b5e20'],
+  };
+  return (
+    <Modal titulo="Subir varias facturas" onCerrar={onCerrar} ancho={1240}>
+      <div onDragOver={e => { e.preventDefault(); setArrastrando(true); }} onDragLeave={() => setArrastrando(false)} onDrop={soltar}
+        style={{ border: `2px dashed ${arrastrando ? AZUL : '#c8ccd6'}`, background: arrastrando ? '#eef2ff' : '#fafbfc', borderRadius: 10, padding: 14, textAlign: 'center', marginBottom: 12, fontSize: 13, color: '#555' }}>
+        Arrastrá acá los PDF o fotos de las facturas (todas juntas) o{' '}
+        <label style={{ color: '#1565c0', cursor: 'pointer', textDecoration: 'underline' }}>
+          elegilas<input type="file" multiple accept=".pdf,image/*" style={{ display: 'none' }} onChange={e => { agregar(e.target.files); e.target.value = ''; }} />
+        </label>. Se leen solas; revisá y guardá.
+      </div>
+      {filas.length > 0 && (
+        <div style={{ overflowX: 'auto', maxHeight: '55vh', overflowY: 'auto', border: '1px solid #e0e0e0', borderRadius: 8 }}>
+          <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+            <thead style={{ position: 'sticky', top: 0, background: '#fafafa', zIndex: 1 }}><tr>
+              <th style={th} /><th style={th}>Archivo</th><th style={th}>Emitida por</th><th style={th}>Número</th><th style={th}>Fecha</th>
+              <th style={th}>Cliente</th><th style={th}>Moneda</th><th style={{ ...th, ...der }}>IVA</th><th style={{ ...th, ...der }}>Total</th><th style={th}>Estado</th>
+            </tr></thead>
+            <tbody>
+              {filas.map((f, i) => {
+                const [et, col] = ESTADO_FILA[f.estado] || ['', '#666'];
+                const falta = f.d ? faltan(f) : [];
+                return (
+                  <tr key={i} style={{ opacity: f.d && !f.incluir ? 0.5 : 1, background: f.estado === 'guardada' ? '#f3faf3' : undefined }}>
+                    <td style={td}>{f.d && f.estado !== 'guardada' && <input type="checkbox" checked={!!f.incluir} onChange={e => cambiar(i, { incluir: e.target.checked })} />}</td>
+                    <td style={{ ...td, maxWidth: 110, overflow: 'hidden', textOverflow: 'ellipsis' }} title={f.nombre}>
+                      {f.archivo_url ? <a href={f.archivo_url} target="_blank" rel="noreferrer">{f.nombre}</a> : f.nombre}
+                    </td>
+                    {!f.d ? <td colSpan={7} style={{ ...td, color: '#999' }}>{f.estado === 'error' ? f.error : 'Leyendo con OCR…'}</td> : <>
+                      <td style={td}>
+                        <Select value={f.d.socio_id} onChange={e => setD(i, 'socio_id', e.target.value)} style={{ ...chico, width: 125, borderColor: f.d.socio_id ? undefined : '#b71c1c' }}>
+                          <option value="">{f.emisor_leido ? `¿${f.emisor_leido}?` : 'Elegí…'}</option>
+                          {socios.map(s => <option key={s.id} value={s.id}>{s.nombre}</option>)}
+                        </Select>
+                      </td>
+                      <td style={td}>
+                        <span style={{ display: 'flex', gap: 3 }}>
+                          <Select value={f.d.tipo_comprobante} onChange={e => setD(i, 'tipo_comprobante', e.target.value)} style={{ ...chico, width: 48 }}>{['A', 'B', 'C', 'E', 'M'].map(t => <option key={t}>{t}</option>)}</Select>
+                          <Input type="number" value={f.d.punto_venta} onChange={e => setD(i, 'punto_venta', e.target.value)} style={{ ...chico, width: 52 }} />
+                          <Input type="number" value={f.d.numero} onChange={e => setD(i, 'numero', e.target.value)} style={{ ...chico, width: 80 }} />
+                        </span>
+                      </td>
+                      <td style={td}><Input type="date" value={f.d.fecha} onChange={e => setD(i, 'fecha', e.target.value)} style={{ ...chico, width: 128 }} /></td>
+                      <td style={td}>
+                        <Select value={f.d.cliente_id} onChange={e => setD(i, 'cliente_id', e.target.value)} style={{ ...chico, width: 115 }}>
+                          <option value="">{f.d.cliente_nombre || '—'}</option>
+                          {clientes.map(c => <option key={c.id} value={c.id}>{c.nombre_razon_social}</option>)}
+                        </Select>
+                      </td>
+                      <td style={td}>
+                        <span style={{ display: 'flex', gap: 3 }}>
+                          <Select value={f.d.moneda} onChange={e => setD(i, 'moneda', e.target.value)} style={{ ...chico, width: 62 }}><option value="ARS">$</option><option value="USD">US$</option></Select>
+                          {f.d.moneda === 'USD' && <Input type="number" placeholder="TC" value={f.d.cotizacion} onChange={e => setD(i, 'cotizacion', e.target.value)} style={{ ...chico, width: 70, borderColor: Number(f.d.cotizacion) > 0 ? undefined : '#b71c1c' }} />}
+                        </span>
+                      </td>
+                      <td style={td}><Input type="number" value={f.d.iva} onChange={e => setD(i, 'iva', e.target.value)} style={{ ...chico, width: 78, textAlign: 'right' }} /></td>
+                      <td style={td}><Input type="number" value={f.d.total} onChange={e => setD(i, 'total', e.target.value)} style={{ ...chico, width: 95, textAlign: 'right', fontWeight: 600 }} /></td>
+                    </>}
+                    <td style={{ ...td, color: col, fontSize: 12 }}>
+                      {et}{f.estado === 'error' && f.d && <div style={{ whiteSpace: 'normal', maxWidth: 180 }}>{f.error}</div>}
+                      {f.d && f.estado !== 'guardada' && falta.length > 0 && <div style={{ color: '#b71c1c' }}>falta {falta.join(', ')}</div>}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 14, gap: 10, flexWrap: 'wrap' }}>
+        <span style={{ fontSize: 13, color: '#555' }}>
+          {resultado != null ? `Se guardaron ${resultado} factura${resultado !== 1 ? 's' : ''}. Quedan impagas: vinculá los pagos desde la lista.`
+            : filas.length ? `${aGuardar.length} para guardar${incompletas.length ? ` · ${incompletas.length} con datos faltantes` : ''}. Se guardan impagas; los pagos se vinculan después.` : ''}
+        </span>
+        <span style={{ display: 'flex', gap: 10 }}>
+          <Boton variante="secundario" onClick={onCerrar}>{resultado != null ? 'Cerrar' : 'Cancelar'}</Boton>
+          <Boton onClick={guardarTodas} disabled={guardando || leyendo || !aGuardar.length || aGuardar.length === incompletas.length}>
+            {guardando ? 'Guardando…' : leyendo ? 'Leyendo…' : `Guardar ${aGuardar.length - incompletas.length} factura${aGuardar.length - incompletas.length !== 1 ? 's' : ''}`}
+          </Boton>
+        </span>
+      </div>
+    </Modal>
+  );
+}
+
 // ── Datos fiscales de los socios y topes del monotributo ───────────────────────
 function ModalConfig({ onCerrar, onGuardado }) {
   const [c, setC] = useState(null);
@@ -317,6 +472,7 @@ export default function Facturas() {
   const [filtro, setFiltro] = useState({ socio_id: '', estado: '', anio: '' });
   const [modal, setModal] = useState(null);
   const [error, setError] = useState('');
+  const [arrastrando, setArrastrando] = useState(false);
 
   const cargar = useCallback(async () => {
     try {
@@ -343,10 +499,19 @@ export default function Facturas() {
   const anios = [...new Set([new Date().getFullYear(), new Date().getFullYear() - 1, new Date().getFullYear() - 2])];
 
   return (
-    <div style={{ padding: '32px', maxWidth: '1400px' }}>
+    <div style={{ padding: '32px', maxWidth: '1400px', position: 'relative' }}
+      onDragOver={e => { if (!modal && e.dataTransfer.types.includes('Files')) { e.preventDefault(); setArrastrando(true); } }}
+      onDragLeave={e => { if (e.currentTarget === e.target) setArrastrando(false); }}
+      onDrop={e => { e.preventDefault(); setArrastrando(false); if (!modal && e.dataTransfer.files.length) setModal({ tipo: 'varias', archivos: [...e.dataTransfer.files] }); }}>
+      {arrastrando && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(26,39,68,0.12)', border: `3px dashed ${AZUL}`, zIndex: 50, display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none' }}>
+          <span style={{ background: '#fff', padding: '14px 22px', borderRadius: 12, fontSize: 16, fontWeight: 500, color: AZUL }}>Soltá las facturas para leerlas</span>
+        </div>
+      )}
       <EncabezadoSeccion titulo="Facturas" subtitulo="Facturas emitidas por los socios, su pago y lo que suman para el monotributo y el IVA"
         accion={<div style={{ display: 'flex', gap: 8 }}>
           <Boton variante="secundario" onClick={() => setModal({ tipo: 'config' })}>Datos fiscales</Boton>
+          <Boton variante="secundario" onClick={() => setModal({ tipo: 'varias', archivos: [] })}>Subir varias</Boton>
           <Boton onClick={() => setModal({ tipo: 'factura' })}>+ Factura</Boton>
         </div>} />
       <AlertaError mensaje={error} onCerrar={() => setError('')} />
@@ -372,6 +537,7 @@ export default function Facturas() {
         <Select value={filtro.anio} onChange={e => setFiltro(f => ({ ...f, anio: e.target.value }))} style={{ width: 140, padding: '6px 10px', fontSize: 13 }}>
           <option value="">Todas las fechas</option>{anios.map(a => <option key={a} value={a}>{a}</option>)}
         </Select>
+        <span style={{ fontSize: 12, color: '#999' }}>Podés arrastrar varias facturas a esta pantalla</span>
         <span style={{ marginLeft: 'auto', fontSize: 13, display: 'flex', gap: 16 }}>
           <span>{facturas.length} facturas · <strong>{fmt(tot('total_ars'))}</strong></span>
           <span style={{ color: '#b71c1c' }}>Impagas: <strong>{fmt(tot('total_ars', 'impaga') + tot('total_ars', 'parcial'))}</strong></span>
@@ -418,6 +584,10 @@ export default function Facturas() {
       {modal?.tipo === 'factura' && (
         <ModalFactura factura={modal.factura} socios={socios} clientes={clientes} proyectos={proyectos}
           onCerrar={() => setModal(null)} onGuardado={() => { setModal(null); cargar(); }} />
+      )}
+      {modal?.tipo === 'varias' && (
+        <ModalVarias archivosIniciales={modal.archivos} socios={socios} clientes={clientes}
+          onCerrar={() => { setModal(null); cargar(); }} onGuardado={() => cargar()} />
       )}
       {modal?.tipo === 'config' && (
         <ModalConfig onCerrar={() => setModal(null)} onGuardado={() => {
