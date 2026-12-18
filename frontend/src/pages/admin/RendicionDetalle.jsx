@@ -1,5 +1,5 @@
-import { useState, useRef, useEffect } from 'react';
-import RendicionCertificados from './RendicionCertificados';
+import { Fragment, useState, useRef, useEffect, useCallback } from 'react';
+import RendicionCertificados, { FacturaVinculada } from './RendicionCertificados';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useRendicion } from '../../hooks/useRendiciones';
 import { getAccessToken, get, post, put, del } from '../../lib/api';
@@ -37,6 +37,7 @@ function FormComprobante({ inicial = {}, rendicionId, onGuardar, onCancelar, gua
     iva: inicial.iva ?? '',
     iibb: inicial.iibb ?? '',
     archivo_url: inicial.archivo_url || '',
+    cuit_emisor: inicial.cuit_emisor || '',
   });
   const [errores, setErrores] = useState({});
   const [procesandoOCR, setProcesandoOCR] = useState(false);
@@ -77,6 +78,7 @@ function FormComprobante({ inicial = {}, rendicionId, onGuardar, onCancelar, gua
         iva: datos.iva ?? p.iva,
         iibb: datos.iibb ?? p.iibb,
         archivo_url: datos.archivo_url || p.archivo_url,
+        cuit_emisor: datos.cuit_emisor || p.cuit_emisor,
       }));
     } catch (err) {
       setErrorOCR(err.message);
@@ -171,6 +173,87 @@ function FormComprobante({ inicial = {}, rendicionId, onGuardar, onCancelar, gua
         <Boton type="submit" disabled={guardando}>{guardando ? 'Guardando…' : inicial.id ? 'Guardar cambios' : 'Agregar comprobante'}</Boton>
       </div>
     </form>
+  );
+}
+
+// ── Cruce con egresos y banco ────────────────────────────────────────────────
+const fmtCorta = (f) => (f ? String(f).slice(0, 10).split('-').reverse().slice(0, 2).join('/') : '—');
+const linkChico = { border: 'none', background: 'none', cursor: 'pointer', fontSize: 11, padding: '0 2px' };
+
+// Celda de la tabla: qué egreso / débito del banco corresponde al comprobante
+function CeldaCruce({ cruce, onAbrir, onQuitar }) {
+  if (!cruce) return <span style={{ color: '#ccc' }}>…</span>;
+  const sugs = cruce.sug_egresos.length + cruce.sug_banco.length;
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 2, fontSize: 12, whiteSpace: 'nowrap' }}>
+      {cruce.egreso && (
+        <span style={{ color: '#1b5e20' }} title={`${cruce.egreso.destinatario || ''} · ${cruce.egreso.descripcion || ''} · ${fmt(cruce.egreso.monto, cruce.egreso.moneda)}`}>
+          ✓ Egreso {fmtCorta(cruce.egreso.fecha)}
+          <button type="button" style={{ ...linkChico, color: '#999' }} title="Desvincular" onClick={() => onQuitar({ egreso_id: null })}>✕</button>
+        </span>
+      )}
+      {cruce.banco && (
+        <span style={{ color: '#1b5e20' }} title={`${cruce.banco.descripcion} · ${fmt(-cruce.banco.importe)}${cruce.banco_por_egreso ? ' (conciliado en Banco con el egreso)' : ''}`}>
+          🏦 Banco {fmtCorta(cruce.banco.fecha)}
+          {!cruce.banco_por_egreso && <button type="button" style={{ ...linkChico, color: '#999' }} title="Desvincular" onClick={() => onQuitar({ banco_movimiento_id: null })}>✕</button>}
+        </span>
+      )}
+      {sugs > 0 && (
+        <button type="button" onClick={onAbrir}
+          style={{ border: '1px solid #f0c36d', background: '#fff8e1', color: '#8a5a00', borderRadius: 10, padding: '1px 8px', fontSize: 11, cursor: 'pointer', alignSelf: 'flex-start' }}>
+          {sugs === 1 ? '1 posible' : `${sugs} posibles`} — revisar
+        </button>
+      )}
+      {!cruce.egreso && !cruce.banco && !sugs && <span style={{ color: '#bbb' }} title="No se encontró un egreso ni un débito del banco que coincida">sin cruce</span>}
+    </div>
+  );
+}
+
+// Sugerencias de un comprobante: se confirman con un clic
+function ModalCruce({ comprobante, cruce, onVincular, onCerrar }) {
+  const fila = { display: 'flex', alignItems: 'center', gap: 10, padding: '8px 10px', border: '1px solid #eee', borderRadius: 8, marginBottom: 6, fontSize: 13 };
+  const motivo = (m) => <span style={{ fontSize: 11, color: '#8a5a00', background: '#fff8e1', borderRadius: 8, padding: '1px 6px' }}>{m}</span>;
+  return (
+    <Modal titulo="¿Ya está cargado?" onCerrar={onCerrar} ancho={640}>
+      <p style={{ margin: '0 0 12px', fontSize: 13, color: '#555' }}>
+        <strong>{comprobante.proveedor || comprobante.descripcion}</strong> · {comprobante.numero_comprobante || 'sin número'} · {fmtF(comprobante.fecha)} · <strong>{fmt(comprobante.monto_total, comprobante.moneda)}</strong>
+      </p>
+      {!cruce.egreso && cruce.sug_egresos.length > 0 && <>
+        <strong style={{ fontSize: 12, color: '#555' }}>Egresos ya cargados</strong>
+        <div style={{ marginTop: 6, marginBottom: 12 }}>
+          {cruce.sug_egresos.map(e => (
+            <div key={e.id} style={fila}>
+              <span style={{ width: 70 }}>{fmtF(e.fecha)}</span>
+              <span style={{ flex: 1, minWidth: 0 }}>
+                <strong>{e.destinatario || 'Sin destinatario'}</strong> <span style={{ color: '#777' }}>· {e.descripcion || e.categoria}{e.proyecto ? ` · ${e.proyecto}` : ''}</span>
+                <div style={{ display: 'flex', gap: 4, marginTop: 2 }}>{e.motivos.map(m => <Fragment key={m}>{motivo(m)}</Fragment>)}</div>
+              </span>
+              <strong style={{ whiteSpace: 'nowrap' }}>{fmt(e.monto, e.moneda)}</strong>
+              <Boton style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => onVincular({ egreso_id: e.id })}>Es este</Boton>
+            </div>
+          ))}
+        </div>
+      </>}
+      {!cruce.banco && cruce.sug_banco.length > 0 && <>
+        <strong style={{ fontSize: 12, color: '#555' }}>Débitos del banco</strong>
+        <div style={{ marginTop: 6 }}>
+          {cruce.sug_banco.map(m => (
+            <div key={m.id} style={fila}>
+              <span style={{ width: 70 }}>{fmtF(m.fecha)}</span>
+              <span style={{ flex: 1, minWidth: 0 }}>
+                <strong>{m.descripcion}</strong> {m.detalle && <span style={{ color: '#777' }}>· {m.detalle}</span>}
+                <div style={{ display: 'flex', gap: 4, marginTop: 2 }}>{m.motivos.map(x => <Fragment key={x}>{motivo(x)}</Fragment>)}</div>
+              </span>
+              <strong style={{ whiteSpace: 'nowrap' }}>{fmt(-m.importe)}</strong>
+              <Boton style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => onVincular({ banco_movimiento_id: m.id })}>Es este</Boton>
+            </div>
+          ))}
+        </div>
+      </>}
+      <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 12 }}>
+        <Boton variante="secundario" onClick={onCerrar}>Ninguno es</Boton>
+      </div>
+    </Modal>
   );
 }
 
@@ -403,6 +486,7 @@ function RendicionHonorarios({ rendicion, id, cargar }) {
                 <th style={{ padding: '8px 12px', textAlign: 'right', fontWeight: 500 }}>Neto</th>
                 <th style={{ padding: '8px 12px', textAlign: 'right', fontWeight: 500 }}>IVA</th>
                 <th style={{ padding: '8px 12px', textAlign: 'right', fontWeight: 500 }}>Subtotal</th>
+                <th style={{ padding: '8px 12px', textAlign: 'left', fontWeight: 500 }}>Factura</th>
                 <th></th>
               </tr>
             </thead>
@@ -411,9 +495,12 @@ function RendicionHonorarios({ rendicion, id, cargar }) {
                 <tr key={s.id} style={{ borderBottom: '1px solid #e0e0e0' }}>
                   <td style={{ padding: '8px 12px', fontWeight: 500 }}>{s.nombre}</td>
                   <td style={{ padding: '8px 12px', textAlign: 'right', color: '#666' }}>{s.porcentaje}%</td>
-                  <td style={{ padding: '8px 12px', textAlign: 'right' }}>{fmt(s.monto_neto)}</td>
-                  <td style={{ padding: '8px 12px', textAlign: 'right', color: '#666' }}>{s.aplica_iva ? fmt(s.monto_iva) : '—'}</td>
-                  <td style={{ padding: '8px 12px', textAlign: 'right', fontWeight: 600 }}>{fmt(s.monto_total)}</td>
+                  <td style={{ padding: '8px 12px', textAlign: 'right', whiteSpace: 'nowrap' }}>{fmt(s.monto_neto)}</td>
+                  <td style={{ padding: '8px 12px', textAlign: 'right', whiteSpace: 'nowrap', color: '#666' }}>{s.aplica_iva ? fmt(s.monto_iva) : '—'}</td>
+                  <td style={{ padding: '8px 12px', textAlign: 'right', whiteSpace: 'nowrap', fontWeight: 600 }}>{fmt(s.monto_total)}</td>
+                  <td style={{ padding: '6px 12px', fontSize: 12 }}>
+                    <FacturaVinculada compacta linea={s} proyectoId={rendicion.proyecto_id} onCambio={cargarHonorarios} onError={setErrorAccion} />
+                  </td>
                   <td style={{ padding: '8px 12px', textAlign: 'right' }}>
                     <Boton variante="peligro" style={{ padding: '3px 8px', fontSize: '11px' }} onClick={() => handleEliminarSocio(s.id)}>✕</Boton>
                   </td>
@@ -421,7 +508,8 @@ function RendicionHonorarios({ rendicion, id, cargar }) {
               ))}
               <tr style={{ background: '#f8f9fa', fontWeight: 700 }}>
                 <td colSpan={4} style={{ padding: '8px 12px', textAlign: 'right' }}>Total</td>
-                <td style={{ padding: '8px 12px', textAlign: 'right', color: AZUL }}>{fmt(totalSocios)}</td>
+                <td style={{ padding: '8px 12px', textAlign: 'right', whiteSpace: 'nowrap', color: AZUL }}>{fmt(totalSocios)}</td>
+                <td></td>
                 <td></td>
               </tr>
             </tbody>
@@ -457,6 +545,18 @@ export default function RendicionDetalle() {
   const [guardando, setGuardando] = useState(false);
   const [eliminando, setEliminando] = useState(false);
   const [errorAccion, setErrorAccion] = useState('');
+  const [cruces, setCruces] = useState({});
+  const [cruceAbierto, setCruceAbierto] = useState(null);
+  const claveComps = (rendicion?.comprobantes || []).map(c => `${c.id}:${c.monto_total}:${c.numero_comprobante}:${c.fecha}`).join('|');
+  const cargarCruces = useCallback(() => {
+    if (!rendicion || rendicion.es_honorarios) return;
+    get(`/cruces/rendicion/${id}`).then(r => setCruces(r.comprobantes || {})).catch(() => setCruces({}));
+  }, [id, rendicion?.es_honorarios, claveComps]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { cargarCruces(); }, [cargarCruces]);
+  const vincularCruce = async (compId, datos) => {
+    try { await put(`/cruces/comprobante/${compId}`, datos); setCruceAbierto(null); cargarCruces(); }
+    catch (err) { setErrorAccion(err.message); }
+  };
 
   if (cargando) return <div style={{ padding: '32px', color: '#666', fontSize: '14px' }}>Cargando…</div>;
   if (error) return <div style={{ padding: '32px' }}><AlertaError mensaje={error} /></div>;
@@ -494,9 +594,15 @@ export default function RendicionDetalle() {
 
   const porMoneda = { ARS: [], USD: [] };
   rendicion.comprobantes.forEach(c => { porMoneda[c.moneda]?.push(c); });
+  const listaCruces = rendicion.comprobantes.map(c => cruces[c.id]).filter(Boolean);
+  const resumenCruce = {
+    egreso: listaCruces.filter(x => x.egreso).length,
+    banco: listaCruces.filter(x => x.banco).length,
+    revisar: listaCruces.filter(x => x.sug_egresos.length + x.sug_banco.length > 0).length,
+  };
 
   return (
-    <div style={{ padding: '32px', maxWidth: '1000px' }}>
+    <div style={{ padding: '32px', maxWidth: '1120px' }}>
       <Boton variante="texto" onClick={() => navigate('/admin/rendiciones')} style={{ marginBottom: '12px', color: '#666', fontSize: '13px' }}>← Volver</Boton>
 
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '16px', marginBottom: '24px' }}>
@@ -521,6 +627,15 @@ export default function RendicionDetalle() {
 
       <AlertaError mensaje={errorAccion} onCerrar={() => setErrorAccion('')} />
 
+      {rendicion.comprobantes.length > 0 && listaCruces.length > 0 && (
+        <div style={{ display: 'flex', gap: 16, alignItems: 'center', fontSize: 13, color: '#555', background: '#f8f9fb', border: '1px solid #eceff3', borderRadius: 10, padding: '8px 14px', marginBottom: 16, flexWrap: 'wrap' }}>
+          <strong style={{ color: AZUL }}>Cruce con lo cargado</strong>
+          <span>✓ {resumenCruce.egreso} de {rendicion.comprobantes.length} con egreso</span>
+          <span>🏦 {resumenCruce.banco} con débito del banco</span>
+          {resumenCruce.revisar > 0 && <span style={{ color: '#8a5a00', fontWeight: 500 }}>{resumenCruce.revisar} para revisar</span>}
+        </div>
+      )}
+
       {['ARS', 'USD'].map(moneda => {
         const lista = porMoneda[moneda];
         if (!lista.length) return null;
@@ -530,7 +645,7 @@ export default function RendicionDetalle() {
             <p style={{ fontWeight: 500, fontSize: '15px', marginBottom: '12px' }}>{moneda === 'ARS' ? '$ Pesos argentinos' : 'U$S Dólares'}</p>
             <div style={{ background: '#fff', border: '1px solid #e0e0e0', borderRadius: '12px', overflow: 'hidden', marginBottom: '8px' }}>
               <Tabla
-                columnas={['Descripción', 'Comprobante', 'Neto', 'IVA', 'IIBB', 'Total', '']}
+                columnas={['Descripción', 'Comprobante', 'Neto', 'IVA', 'IIBB', 'Total', 'Cruce', '']}
                 ordenable={[
                   { campo: 'descripcion', tipo: 'texto' },
                   { campo: 'numero_comprobante', tipo: 'texto' },
@@ -538,6 +653,7 @@ export default function RendicionDetalle() {
                   { campo: 'iva', tipo: 'numero' },
                   { campo: 'iibb', tipo: 'numero' },
                   { campo: 'monto_total', tipo: 'numero' },
+                  null,
                   null,
                 ]}
                 datos={lista}
@@ -549,6 +665,7 @@ export default function RendicionDetalle() {
                     <Celda style={{ whiteSpace: 'nowrap', color: '#666' }}>{Number(c.iva) !== 0 ? fmt(c.iva, moneda) : '—'}</Celda>
                     <Celda style={{ whiteSpace: 'nowrap', color: '#666' }}>{Number(c.iibb) !== 0 ? fmt(c.iibb, moneda) : '—'}</Celda>
                     <Celda style={{ whiteSpace: 'nowrap', fontWeight: 600, color: Number(c.monto_total) >= 0 ? AZUL : '#b71c1c' }}>{fmt(c.monto_total, moneda)}</Celda>
+                    <Celda><CeldaCruce cruce={cruces[c.id]} onAbrir={() => setCruceAbierto(c)} onQuitar={(d) => vincularCruce(c.id, d)} /></Celda>
                     <Celda align="right">
                       <div style={{ display: 'flex', gap: '6px', justifyContent: 'flex-end' }}>
                         <Boton variante="secundario" style={{ padding: '4px 10px', fontSize: '12px' }} onClick={() => setModal(c)}>Editar</Boton>
@@ -570,6 +687,11 @@ export default function RendicionDetalle() {
         <p style={{ color: '#999', fontSize: '14px', textAlign: 'center', padding: '40px' }}>
           Esta rendición no tiene comprobantes todavía. Agregá el primero.
         </p>
+      )}
+
+      {cruceAbierto && cruces[cruceAbierto.id] && (
+        <ModalCruce comprobante={cruceAbierto} cruce={cruces[cruceAbierto.id]}
+          onVincular={(d) => vincularCruce(cruceAbierto.id, d)} onCerrar={() => setCruceAbierto(null)} />
       )}
 
       {modal === 'crear' && (

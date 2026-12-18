@@ -5,6 +5,7 @@ const PDFDocument = require('pdfkit');
 const multer = require('multer');
 const { subirArchivo } = require('../utils/supabaseStorage');
 const { leerComprobante } = require('../utils/ocrComprobante');
+const { asegurarEsquemaCruces } = require('./cruces');
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
 const router = express.Router();
@@ -466,7 +467,8 @@ router.delete('/:id', async (req, res) => {
 // ── Comprobantes ──────────────────────────────────────────────────────────────
 
 router.post('/:id/comprobantes', async (req, res) => {
-  const { descripcion, numero_comprobante, moneda, monto_neto, iva, iibb, proveedor, fecha, archivo_url } = req.body;
+  try { await asegurarEsquemaCruces(); } catch (err) { return res.status(500).json({ error: 'No se pudo preparar la base de datos' }); }
+  const { descripcion, numero_comprobante, moneda, monto_neto, iva, iibb, proveedor, fecha, archivo_url, cuit_emisor } = req.body;
   if (!descripcion?.trim()) return res.status(400).json({ error: 'La descripción es obligatoria' });
   const neto = Number(monto_neto || 0);
   const ivaNum = Number(iva || 0);
@@ -474,22 +476,24 @@ router.post('/:id/comprobantes', async (req, res) => {
   const total = neto + ivaNum + iibbNum;
   const { rows: ordenRows } = await query(`SELECT COALESCE(MAX(orden), 0) + 1 AS siguiente FROM rendicion_comprobantes WHERE rendicion_id = $1`, [req.params.id]);
   const { rows } = await query(
-    `INSERT INTO rendicion_comprobantes (rendicion_id, orden, descripcion, numero_comprobante, moneda, monto_neto, iva, iibb, monto_total, proveedor, fecha, archivo_url) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING *`,
-    [req.params.id, ordenRows[0].siguiente, descripcion.trim(), numero_comprobante || null, moneda || 'ARS', neto, ivaNum, iibbNum, total, proveedor?.trim() || null, fecha || null, archivo_url || null]
+    `INSERT INTO rendicion_comprobantes (rendicion_id, orden, descripcion, numero_comprobante, moneda, monto_neto, iva, iibb, monto_total, proveedor, fecha, archivo_url, cuit_emisor) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING *`,
+    [req.params.id, ordenRows[0].siguiente, descripcion.trim(), numero_comprobante || null, moneda || 'ARS', neto, ivaNum, iibbNum, total, proveedor?.trim() || null, fecha || null, archivo_url || null, cuit_emisor || null]
   );
   res.status(201).json(rows[0]);
 });
 
 router.put('/comprobantes/:comprobanteId', async (req, res) => {
-  const { descripcion, numero_comprobante, moneda, monto_neto, iva, iibb, proveedor, fecha } = req.body;
+  try { await asegurarEsquemaCruces(); } catch (err) { return res.status(500).json({ error: 'No se pudo preparar la base de datos' }); }
+  const { descripcion, numero_comprobante, moneda, monto_neto, iva, iibb, proveedor, fecha, cuit_emisor } = req.body;
   if (!descripcion?.trim()) return res.status(400).json({ error: 'La descripción es obligatoria' });
   const neto = Number(monto_neto || 0);
   const ivaNum = Number(iva || 0);
   const iibbNum = Number(iibb || 0);
   const total = neto + ivaNum + iibbNum;
   const { rows } = await query(
-    `UPDATE rendicion_comprobantes SET descripcion=$1, numero_comprobante=$2, moneda=$3, monto_neto=$4, iva=$5, iibb=$6, monto_total=$7, proveedor=$8, fecha=$9 WHERE id=$10 RETURNING *`,
-    [descripcion.trim(), numero_comprobante || null, moneda || 'ARS', neto, ivaNum, iibbNum, total, proveedor?.trim() || null, fecha || null, req.params.comprobanteId]
+    `UPDATE rendicion_comprobantes SET descripcion=$1, numero_comprobante=$2, moneda=$3, monto_neto=$4, iva=$5, iibb=$6, monto_total=$7, proveedor=$8, fecha=$9,
+       cuit_emisor = COALESCE($11, cuit_emisor) WHERE id=$10 RETURNING *`,
+    [descripcion.trim(), numero_comprobante || null, moneda || 'ARS', neto, ivaNum, iibbNum, total, proveedor?.trim() || null, fecha || null, req.params.comprobanteId, cuit_emisor || null]
   );
   if (!rows[0]) return res.status(404).json({ error: 'Comprobante no encontrado' });
   res.json(rows[0]);
@@ -800,7 +804,16 @@ router.get('/:id/honorarios', async (req, res) => {
      WHERE rhb.rendicion_id = $1 ORDER BY rhb.created_at ASC`, [req.params.id]
   );
   const { rows: socios } = await query(`SELECT * FROM rendicion_honorarios_socios WHERE rendicion_id = $1 ORDER BY orden ASC`, [req.params.id]);
-  res.json({ bases, socios });
+  // Factura del módulo Facturas vinculada a cada renglón (con link al PDF)
+  const { rows: [{ hay }] } = await query(`SELECT to_regclass('public.facturas') IS NOT NULL AS hay`);
+  const { rows: facturas } = hay && socios.length ? await query(
+    `SELECT id, linea_id, tipo_comprobante, punto_venta, numero, to_char(fecha, 'YYYY-MM-DD') AS fecha, total::float AS total, archivo_url
+     FROM facturas WHERE linea_id::text = ANY($1::text[])`, [socios.map(s => String(s.id))]) : { rows: [] };
+  const numeroTexto = (f) => (f.numero ? `${f.tipo_comprobante || ''} ${String(f.punto_venta || 0).padStart(4, '0')}-${String(f.numero).padStart(8, '0')}`.trim() : 'sin número');
+  res.json({ bases, socios: socios.map(s => {
+    const f = facturas.find(x => String(x.linea_id) === String(s.id));
+    return { ...s, factura: f ? { ...f, numero_texto: numeroTexto(f) } : null };
+  }) });
 });
 
 router.post('/:id/honorarios/base', async (req, res) => {
