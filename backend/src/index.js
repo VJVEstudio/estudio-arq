@@ -29,6 +29,7 @@ app.use('/api/socios',        require('./routes/socios'));
 app.use('/api/rendiciones',   require('./routes/rendiciones'));
 app.use('/api/honorarios',    require('./routes/honorarios'));
 app.use('/api/facturas',      require('./routes/facturas'));
+app.use('/api/cruces',        require('./routes/cruces'));
 app.use('/api/banco',         require('./routes/banco'));
 app.use('/api/usuarios',      require('./routes/usuarios'));
 app.use('/api/seguimiento',   require('./routes/seguimiento'));

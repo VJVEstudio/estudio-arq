@@ -1,6 +1,6 @@
-import { Fragment, useState, useEffect, useCallback } from 'react';
+import { Fragment, useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { get, post, put, del, descargarGet } from '../../lib/api';
+import { get, post, put, del, descargarGet, enviarForm } from '../../lib/api';
 import { Boton, AlertaError, Input, Select } from '../../components/ui';
 import { fmtMon } from '../seguimiento/HonorariosProyecto';
 
@@ -16,35 +16,139 @@ const chico = { padding: '4px 6px', fontSize: 12 };
 const fmtF = (f) => (f ? String(f).slice(0, 10).split('-').reverse().join('/') : '—');
 const hoy = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Cordoba' });
 
-// Factura del módulo Facturas vinculada al renglón (con link al PDF), o elegir una ya subida
-function FacturaVinculada({ linea, onCambio, onError }) {
+// Factura del módulo Facturas vinculada al renglón (con link al PDF). Si no tiene, se sube ahí
+// mismo (se lee con OCR y queda guardada en Facturas, vinculada) o se elige una ya subida.
+const nombreNorm = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+const textoNum = (d) => (d.numero ? `${d.tipo_comprobante || ''} ${String(d.punto_venta || 0).padStart(4, '0')}-${String(d.numero).padStart(8, '0')}`.trim() : 'sin número');
+export function FacturaVinculada({ linea, proyectoId, compacta = false, onCambio, onError }) {
   const navigate = useNavigate();
   const [disponibles, setDisponibles] = useState(null);
+  const [socioId, setSocioId] = useState(null);
+  const [leyendo, setLeyendo] = useState(false);
+  const [leida, setLeida] = useState(null); // { datos, archivo_url, duplicada }
+  const [guardando, setGuardando] = useState(false);
+  const archivoRef = useRef(null);
   useEffect(() => {
     if (linea.factura) return;
     get('/facturas/config').then(c => {
-      const n = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
-      const socio = c.socios.find(s => n(s.nombre) === n(linea.nombre));
+      const socio = c.socios.find(s => nombreNorm(s.nombre) === nombreNorm(linea.nombre))
+        || c.socios.find(s => nombreNorm(linea.nombre) && nombreNorm(s.nombre).includes(nombreNorm(linea.nombre)));
+      setSocioId(socio?.id || null);
       return socio ? get(`/facturas?socio_id=${socio.id}`) : [];
     }).then(l => setDisponibles((l || []).filter(f => !f.linea && f.clase === 'factura'))).catch(() => setDisponibles([]));
   }, [linea.factura, linea.nombre]);
-  const vincular = async (id, lineaId) => { try { await put(`/facturas/${id}/linea`, { linea_id: lineaId }); onCambio(); } catch (err) { onError(err.message); } };
-  return (
-    <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 10, flexWrap: 'wrap' }}>
-      <strong style={{ fontSize: 12, color: '#555', width: 60 }}>Factura</strong>
-      {linea.factura ? <>
+  const vincular = async (id, lineaId) => { try { await put(`/facturas/${id}/linea`, { linea_id: lineaId }); setLeida(null); onCambio(); } catch (err) { onError(err.message); } };
+  const leer = async (e) => {
+    const archivo = e.target.files?.[0];
+    e.target.value = '';
+    if (!archivo) return;
+    setLeyendo(true);
+    try {
+      const fd = new FormData();
+      fd.append('archivo', archivo);
+      const r = await enviarForm('/facturas/ocr', fd);
+      setLeida({ ...r, datos: { ...r.datos, total: r.datos.total || linea.monto_total || '', fecha: r.datos.fecha || hoy() } });
+    } catch (err) { onError(err.message); }
+    finally { setLeyendo(false); }
+  };
+  const guardar = async () => {
+    setGuardando(true);
+    try {
+      const d = leida.datos;
+      await post('/facturas', { ...d, socio_id: socioId || d.socio_id, linea_id: linea.id, proyecto_id: proyectoId || d.proyecto_id || null, archivo_url: leida.archivo_url });
+      setLeida(null); onCambio();
+    } catch (err) { onError(err.message); }
+    finally { setGuardando(false); }
+  };
+  const setD = (k) => (e) => setLeida(p => ({ ...p, datos: { ...p.datos, [k]: e.target.value } }));
+  const btn = { border: 'none', background: 'none', cursor: 'pointer', fontSize: 12, padding: 0 };
+
+  if (linea.factura) {
+    return (
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: compacta ? 0 : 10, flexWrap: 'wrap' }}>
+        {!compacta && <strong style={{ fontSize: 12, color: '#555', width: 60 }}>Factura</strong>}
         {linea.factura.archivo_url
           ? <a href={linea.factura.archivo_url} target="_blank" rel="noreferrer" style={{ fontWeight: 600 }}>📄 {linea.factura.numero_texto}</a>
           : <strong>{linea.factura.numero_texto}</strong>}
-        <span style={{ color: '#666' }}>{fmtF(linea.factura.fecha)} · total {fmtMon(linea.factura.total, 'ARS')}</span>
-        <button type="button" onClick={() => vincular(linea.factura.id, null)} style={{ border: 'none', background: 'none', color: '#b71c1c', cursor: 'pointer', fontSize: 12 }}>desvincular</button>
-      </> : <>
-        <Select value="" onChange={e => e.target.value && vincular(e.target.value, linea.id)} style={{ ...chico, width: 320 }}>
-          <option value="">{disponibles === null ? 'Buscando facturas…' : disponibles.length ? 'Vincular una factura ya subida…' : 'No hay facturas sin vincular de este socio'}</option>
-          {(disponibles || []).map(f => <option key={f.id} value={f.id}>{f.numero_texto} · {fmtF(f.fecha)} · {fmtMon(f.total, f.moneda)}</option>)}
-        </Select>
-        <button type="button" onClick={() => navigate('/admin/facturas')} style={{ border: 'none', background: 'none', color: '#1565c0', cursor: 'pointer', fontSize: 12 }}>subir en Facturas</button>
-      </>}
+        {!compacta && <span style={{ color: '#666' }}>{fmtF(linea.factura.fecha)} · total {fmtMon(linea.factura.total, 'ARS')}</span>}
+        <button type="button" onClick={() => vincular(linea.factura.id, null)} title="Desvincular la factura" style={{ ...btn, color: '#b71c1c' }}>{compacta ? '✕' : 'desvincular'}</button>
+      </div>
+    );
+  }
+  return (
+    <div style={{ marginBottom: compacta ? 0 : 10 }}>
+      <input ref={archivoRef} type="file" accept="application/pdf,image/jpeg,image/png,image/webp" onChange={leer} style={{ display: 'none' }} />
+      {!leida && (
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          {!compacta && <strong style={{ fontSize: 12, color: '#555', width: 60 }}>Factura</strong>}
+          <Boton type="button" variante="secundario" disabled={leyendo} onClick={() => archivoRef.current?.click()} style={{ padding: '4px 10px', fontSize: 12 }}>
+            {leyendo ? 'Leyendo…' : '📎 Subir factura'}
+          </Boton>
+          {(disponibles || []).length > 0 && (
+            <Select value="" onChange={e => e.target.value && vincular(e.target.value, linea.id)} style={{ ...chico, width: compacta ? 170 : 300 }}>
+              <option value="">o elegir una ya subida…</option>
+              {disponibles.map(f => <option key={f.id} value={f.id}>{f.numero_texto} · {fmtF(f.fecha)} · {fmtMon(f.total, f.moneda)}</option>)}
+            </Select>
+          )}
+          {!compacta && disponibles !== null && !disponibles.length && <span style={{ fontSize: 12, color: '#999' }}>No hay facturas sueltas de este socio en Facturas</span>}
+        </div>
+      )}
+      {leida && (
+        <div style={{ background: '#fff', border: '1px solid #c7d2fe', borderRadius: 8, padding: '8px 10px', display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 12 }}>
+          {leida.duplicada ? <>
+            <span>Esta factura ya está en Facturas: <strong>{textoNum(leida.datos)}</strong></span>
+            <Boton type="button" style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => vincular(leida.duplicada, linea.id)}>Vincular esa</Boton>
+          </> : <>
+            <a href={leida.archivo_url} target="_blank" rel="noreferrer">📄</a>
+            <Input value={leida.datos.tipo_comprobante || ''} onChange={setD('tipo_comprobante')} style={{ ...chico, width: 34 }} title="Tipo" />
+            <Input type="number" value={leida.datos.punto_venta ?? ''} onChange={setD('punto_venta')} style={{ ...chico, width: 58 }} placeholder="PV" title="Punto de venta" />
+            <Input type="number" value={leida.datos.numero ?? ''} onChange={setD('numero')} style={{ ...chico, width: 90 }} placeholder="Número" title="Número" />
+            <Input type="date" value={leida.datos.fecha || ''} onChange={setD('fecha')} style={{ ...chico, width: 130 }} />
+            <Select value={leida.datos.moneda} onChange={setD('moneda')} style={{ ...chico, width: 64 }}><option>ARS</option><option>USD</option></Select>
+            <Input type="number" step="0.01" value={leida.datos.total} onChange={setD('total')} style={{ ...chico, width: 120 }} placeholder="Total" title="Total" />
+            {leida.datos.moneda === 'USD' && <Input type="number" step="0.01" value={leida.datos.cotizacion ?? ''} onChange={setD('cotizacion')} style={{ ...chico, width: 80 }} placeholder="TC" title="Tipo de cambio de la factura" />}
+            {!socioId && !leida.datos.socio_id && <span style={{ color: '#b71c1c' }}>No reconozco al socio: cargala en Facturas</span>}
+            <Boton type="button" style={{ padding: '4px 10px', fontSize: 12 }} disabled={guardando || (!socioId && !leida.datos.socio_id)} onClick={guardar}>{guardando ? 'Guardando…' : 'Guardar'}</Boton>
+          </>}
+          <button type="button" onClick={() => setLeida(null)} style={{ ...btn, color: '#666' }}>cancelar</button>
+        </div>
+      )}
+      {!compacta && !leida && <button type="button" onClick={() => navigate('/admin/facturas')} style={{ ...btn, color: '#1565c0', marginLeft: 68, marginTop: 4 }}>ver Facturas</button>}
+    </div>
+  );
+}
+
+// Pagos posibles de una factura: ingresos ya cargados y créditos del banco con un monto parecido
+function PagosSugeridos({ linea, cantidadCobros, onCambio, onError }) {
+  const [sug, setSug] = useState(null);
+  useEffect(() => {
+    if (linea.cobro_completo) return;
+    get(`/cruces/linea/${linea.id}`).then(setSug).catch(() => setSug(null));
+  }, [linea.id, linea.cobro_completo, cantidadCobros, linea.factura?.id]);
+  if (!sug || (!sug.ingresos.length && !sug.banco.length)) return null;
+  const usar = async (body, ruta) => { try { await post(ruta, body); onCambio(); } catch (err) { onError(err.message); } };
+  const fila = { display: 'flex', gap: 10, alignItems: 'center', marginBottom: 4 };
+  const dif = (r) => (Math.abs(r) < 0.5 ? <span style={{ color: '#1b5e20' }}>monto exacto</span>
+    : <span style={{ color: '#8a5a00' }}>{fmtMon(r, 'ARS')} menos ({(r / sug.total * 100).toLocaleString('es-AR', { maximumFractionDigits: 1 })}% retenciones?)</span>);
+  return (
+    <div style={{ background: '#fff8e1', border: '1px solid #f3dfa6', borderRadius: 8, padding: '8px 10px', margin: '6px 0 8px' }}>
+      <strong style={{ fontSize: 12, color: '#8a5a00', display: 'block', marginBottom: 6 }}>¿Ya se cobró? Posibles pagos de esta factura</strong>
+      {sug.ingresos.map(i => (
+        <div key={i.id} style={fila}>
+          <span style={{ width: 80 }}>{fmtF(i.fecha)}</span>
+          <strong style={{ width: 130, textAlign: 'right' }}>{fmtMon(i.monto, 'ARS')}</strong>
+          <span style={{ flex: 1, minWidth: 0, color: '#555' }}>Ingreso: {i.descripcion || i.comprobante || 'sin descripción'}{i.en_banco ? ' · 🏦 conciliado' : ''} · {dif(i.retencion)}</span>
+          <Boton type="button" style={{ padding: '3px 10px', fontSize: 12 }} onClick={() => usar({ ingreso_id: i.id }, `/honorarios/lineas/${linea.id}/cobros`)}>Es este</Boton>
+        </div>
+      ))}
+      {sug.banco.map(m => (
+        <div key={m.id} style={fila}>
+          <span style={{ width: 80 }}>{fmtF(m.fecha)}</span>
+          <strong style={{ width: 130, textAlign: 'right' }}>{fmtMon(m.importe, 'ARS')}</strong>
+          <span style={{ flex: 1, minWidth: 0, color: '#555' }}>🏦 Crédito del banco: {m.descripcion}{m.motivos.length ? ` (${m.motivos.join(', ')})` : ''} · {dif(m.retencion)}</span>
+          <Boton type="button" style={{ padding: '3px 10px', fontSize: 12 }} onClick={() => usar({ banco_movimiento_id: m.id }, `/cruces/linea/${linea.id}/cobro-banco`)}>Es este</Boton>
+        </div>
+      ))}
     </div>
   );
 }
@@ -65,8 +169,8 @@ function Cobros({ linea, moneda, proyectoId, onCambio, onError, cambiarLinea }) 
   const quitar = async (id) => { try { await del(`/honorarios/cobros/${id}`); onCambio(); } catch (err) { onError(err.message); } };
   const cambiarCompleto = async (v) => { try { await put(`/honorarios/lineas/${linea.id}`, { cobro_completo: v }); onCambio(); } catch (err) { onError(err.message); } };
   return (
-    <div style={{ background: '#f8f9fb', padding: '10px 12px 12px 36px', fontSize: 13 }}>
-      <FacturaVinculada linea={linea} onCambio={onCambio} onError={onError} />
+    <div style={{ background: '#f8f9fb', padding: '10px 12px 12px 36px', fontSize: 13, maxWidth: 1000, boxSizing: 'border-box' }}>
+      <FacturaVinculada linea={linea} proyectoId={proyectoId} onCambio={onCambio} onError={onError} />
       {!linea.factura && <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 10, flexWrap: 'wrap' }}>
         <strong style={{ fontSize: 12, color: '#555', width: 60 }}>o a mano</strong>
         {!linea.sin_factura && <>
@@ -80,12 +184,13 @@ function Cobros({ linea, moneda, proyectoId, onCambio, onError, cambiarLinea }) 
         </label>
       </div>}
       <strong style={{ fontSize: 12, color: '#555', display: 'block', marginBottom: 6 }}>Pagos recibidos</strong>
+      <PagosSugeridos linea={linea} cantidadCobros={linea.cobros.length} onCambio={onCambio} onError={onError} />
       {linea.cobros.length === 0 && <p style={{ margin: '0 0 8px', color: '#888' }}>Todavía no hay pagos de esta factura.</p>}
       {linea.cobros.map(c => (
         <div key={c.id} style={{ display: 'flex', gap: 14, alignItems: 'center', marginBottom: 4 }}>
           <span style={{ width: 80 }}>{fmtF(c.fecha)}</span>
           <strong style={{ width: 140, textAlign: 'right' }}>{fmtMon(c.monto, moneda)}</strong>
-          <span style={{ color: '#666' }}>{c.ingreso_id ? 'vinculado a un ingreso' : 'cargado a mano'}</span>
+          <span style={{ color: '#666' }}>{c.ingreso_id ? 'vinculado a un ingreso' : c.banco_movimiento_id ? '🏦 crédito del banco' : 'cargado a mano'}</span>
           <button type="button" onClick={() => quitar(c.id)} style={{ border: 'none', background: 'none', color: '#b71c1c', cursor: 'pointer' }}>✕</button>
         </div>
       ))}
