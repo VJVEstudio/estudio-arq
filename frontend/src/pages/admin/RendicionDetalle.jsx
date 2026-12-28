@@ -2,7 +2,7 @@ import { Fragment, useState, useRef, useEffect, useCallback } from 'react';
 import RendicionCertificados, { FacturaVinculada } from './RendicionCertificados';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useRendicion } from '../../hooks/useRendiciones';
-import { getAccessToken, get, post, put, del } from '../../lib/api';
+import { get, post, put, del, descargarGet, enviarForm } from '../../lib/api';
 import {
   Boton, Tabla, Fila, Celda,
   Modal, Campo, Input, Select, AlertaError,
@@ -53,20 +53,9 @@ function FormComprobante({ inicial = {}, rendicionId, onGuardar, onCancelar, gua
     setProcesandoOCR(true);
     setErrorOCR('');
     try {
-      const token = getAccessToken();
       const formData = new FormData();
       formData.append('archivo', archivo);
-      const resp = await fetch(`${BASE}/rendiciones/${rendicionId}/comprobantes/ocr`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-        body: formData,
-        credentials: 'include',
-      });
-      if (!resp.ok) {
-        const err = await resp.json().catch(() => ({}));
-        throw new Error(err.error || 'Error al leer el comprobante');
-      }
-      const datos = await resp.json();
+      const datos = await enviarForm(`/rendiciones/${rendicionId}/comprobantes/ocr`, formData);
       setForm(p => ({
         ...p,
         descripcion: datos.descripcion || p.descripcion,
@@ -330,9 +319,11 @@ function RendicionHonorarios({ rendicion, id, cargar }) {
     } catch (err) { setErrorAccion(err.message); }
   };
 
+  // Descarga con la sesión renovada si hace falta (antes abría una pestaña con el token
+  // del momento, que vence a los 15 minutos, y entonces no dejaba descargar)
   const handleExportarPDF = () => {
-    const token = getAccessToken();
-    window.open(`${BASE}/rendiciones/${id}/pdf?token=${token}`, '_blank');
+    descargarGet(`/rendiciones/${id}/pdf`, `${rendicion.tipo}${rendicion.numero}.pdf`)
+      .catch(err => window.alert(err.message));
   };
 
   return (
@@ -587,9 +578,11 @@ export default function RendicionDetalle() {
     catch (err) { setErrorAccion(err.message); }
   };
 
+  // Descarga con la sesión renovada si hace falta (antes abría una pestaña con el token
+  // del momento, que vence a los 15 minutos, y entonces no dejaba descargar)
   const handleExportarPDF = () => {
-    const token = getAccessToken();
-    window.open(`${BASE}/rendiciones/${id}/pdf?token=${token}`, '_blank');
+    descargarGet(`/rendiciones/${id}/pdf`, `${rendicion.tipo}${rendicion.numero}.pdf`)
+      .catch(err => window.alert(err.message));
   };
 
   const porMoneda = { ARS: [], USD: [] };
