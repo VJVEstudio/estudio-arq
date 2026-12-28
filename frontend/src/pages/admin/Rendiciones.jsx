@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useRendiciones } from '../../hooks/useRendiciones';
-import { get, getAccessToken } from '../../lib/api';
+import { get, descargarGet } from '../../lib/api';
 import {
   EncabezadoSeccion, Boton, Tabla, Fila, Celda,
   Modal, Campo, Input, Select, AlertaError, Buscador,
@@ -274,12 +274,10 @@ export default function Rendiciones() {
             {idsKey && (
               <>
                 <Boton variante="secundario" onClick={() => {
-                  const token = getAccessToken();
-                  window.open(`${BASE}/rendiciones/exportar/pdf?ids=${idsKey}&token=${token}`, '_blank');
+                  descargarGet(`/rendiciones/exportar/pdf?ids=${idsKey}`, 'resumen-rendiciones.pdf').catch(err => window.alert(err.message));
                 }}>⬇ PDF</Boton>
                 <Boton variante="secundario" onClick={() => {
-                  const token = getAccessToken();
-                  window.open(`${BASE}/rendiciones/exportar/excel?ids=${idsKey}&token=${token}`, '_blank');
+                  descargarGet(`/rendiciones/exportar/excel?ids=${idsKey}`, 'resumen-rendiciones.xlsx').catch(err => window.alert(err.message));
                 }}>⬇ Excel</Boton>
               </>
             )}

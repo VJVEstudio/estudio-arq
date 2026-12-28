@@ -1,6 +1,6 @@
 import { useState, useEffect, Fragment } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
-import { get, getAccessToken } from '../../lib/api';
+import { get, descargarGet } from '../../lib/api';
 import { AlertaError, Boton, Select, Input } from '../../components/ui';
 
 const AZUL = '#1a2744';
@@ -281,12 +281,10 @@ export default function ReporteProyecto() {
           </div>
           <div style={{ display: 'flex', gap: '8px' }}>
             <Boton variante="secundario" onClick={() => {
-              const token = getAccessToken();
-              window.open(`${BASE}/reportes/proyecto/${id}/csv?token=${token}${qsPeriodo()}`, '_blank');
+              descargarGet(`/reportes/proyecto/${id}/csv?${qsPeriodo().replace(/^&/, '')}`, 'reporte-proyecto.csv').catch(err => window.alert(err.message));
             }}>⬇ CSV</Boton>
             <Boton variante="secundario" onClick={() => {
-              const token = getAccessToken();
-              window.open(`${BASE}/reportes/proyecto/${id}/pdf?token=${token}${qsPeriodo()}`, '_blank');
+              descargarGet(`/reportes/proyecto/${id}/pdf?${qsPeriodo().replace(/^&/, '')}`, 'reporte-proyecto.pdf').catch(err => window.alert(err.message));
             }}>⬇ PDF</Boton>
           </div>
         </div>

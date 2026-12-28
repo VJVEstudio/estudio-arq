@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { get, post, getAccessToken, descargarPost } from '../../lib/api';
+import { get, post, descargarGet, descargarPost } from '../../lib/api';
 import LiquidacionesDibujantes from './LiquidacionesDibujantes';
 import SelectorProyectos from '../../components/SelectorProyectos';
 import SelectorDibujantes from '../../components/SelectorDibujantes';
@@ -616,9 +616,7 @@ export default function Horas() {
         params.set('proy', proy.filter(proyAbierto).join(','));
       }
     }
-    const token = getAccessToken();
-    if (token) params.set('token', token);
-    window.open(`${BASE}/horas/exportar/${formato}?${params}`, '_blank');
+    descargarGet(`/horas/exportar/${formato}?${params}`, `horas.${formato === 'excel' ? 'xlsx' : formato}`).catch(err => window.alert(err.message));
   };
 
   const hayFiltrosActivos = dibujantesSel.size > 0 || proyectosSel.size > 0 || filtros.desde || filtros.hasta || modoFecha === 'mes';

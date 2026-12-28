@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { get } from '../../lib/api';
+import { get, descargarGet } from '../../lib/api';
 import { AlertaError, Boton, Input } from '../../components/ui';
 
 const AZUL = '#1a2744';
@@ -212,7 +212,7 @@ export default function ReporteGeneral() {
     const params = new URLSearchParams();
     if (desde) params.set('desde', desde);
     if (hasta) params.set('hasta', hasta);
-    window.open(`${BASE}/reportes/general/csv?${params}`, '_blank');
+    descargarGet(`/reportes/general/csv?${params}`, 'reporte-general.csv').catch(err => window.alert(err.message));
   };
 
   const setPeriodo = (meses) => {
