@@ -6,6 +6,8 @@ const { tarifaSQL, costoSQL, monotributoSQL, joinLiqSQL, liquidadaSQL } = requir
 
 const router = express.Router();
 router.use(auth.verificar, auth.soloAdmin);
+// IVA de ingresos: columnas y vista ingresos_netos (los reportes cuentan el neto de IVA)
+router.use((req, res, next) => require('../utils/ivaIngresos').asegurarEsquemaIva().then(() => next()).catch(next));
 
 // Período opcional (?desde=AAAA-MM-DD&hasta=AAAA-MM-DD) para los reportes de un proyecto.
 // Va como parámetros $2 y $3 de cada consulta; vacío = todo el proyecto.
@@ -36,11 +38,11 @@ router.get('/proyecto/:id', async (req, res) => {
             i.es_del_estudio, i.cotizacion_dolar, s.nombre AS socio_nombre,
             COALESCE(json_agg(json_build_object('socio', sc.nombre, 'monto', isc.monto_asignado))
               FILTER (WHERE isc.id IS NOT NULL), '[]') AS distribucion
-     FROM ingresos i
+     FROM ingresos_netos i
      LEFT JOIN socios s ON s.id = i.socio_id
      LEFT JOIN ingreso_socios isc ON isc.ingreso_id = i.id
      LEFT JOIN socios sc ON sc.id = isc.socio_id
-     WHERE i.proyecto_id = $1 ${per.sql('i')} GROUP BY i.id, s.nombre ORDER BY i.fecha ASC`, per.params(id)
+     WHERE i.proyecto_id = $1 ${per.sql('i')} GROUP BY i.id, i.fecha, i.monto, i.moneda, i.tipo, i.comprobante, i.descripcion, i.es_del_estudio, i.cotizacion_dolar, s.nombre ORDER BY i.fecha ASC`, per.params(id)
   );
 
   // Egresos directos: excluye 'dibujantes' (doble conteo con horas) y las extracciones de socios (no son gasto)
@@ -133,7 +135,7 @@ router.get('/proyecto/:id/csv', async (req, res) => {
   const { rows: ingresos } = await query(
     `SELECT i.fecha, 'Ingreso' AS tipo, d.nombre_razon_social AS contraparte,
             i.moneda, i.monto, i.tipo AS subtipo, i.comprobante, i.descripcion
-     FROM ingresos i JOIN clientes d ON d.id=i.cliente_id WHERE i.proyecto_id=$1 ${per.sql('i')}`, per.params(id)
+     FROM ingresos_netos i JOIN clientes d ON d.id=i.cliente_id WHERE i.proyecto_id=$1 ${per.sql('i')}`, per.params(id)
   );
   const { rows: egresos } = await query(
     `SELECT e.fecha, 'Egreso' AS tipo, d.nombre AS contraparte,
@@ -186,7 +188,7 @@ router.get('/general', async (req, res) => {
 
   const { rows: ingresosResumen } = await query(
     `SELECT moneda, tipo, COUNT(*) AS cantidad, SUM(monto) AS total
-     FROM ingresos WHERE TRUE ${condI}
+     FROM ingresos_netos WHERE TRUE ${condI}
      GROUP BY moneda, tipo ORDER BY moneda, tipo`
   );
 
@@ -198,15 +200,15 @@ router.get('/general', async (req, res) => {
 
   const { rows: porProyecto } = await query(
     `SELECT p.id, p.nombre AS proyecto, c.nombre_razon_social AS cliente, p.estado,
-            COALESCE((SELECT SUM(i2.monto) FROM ingresos i2 WHERE i2.proyecto_id = p.id AND i2.moneda = 'ARS' ${condI}), 0) AS ingresos_ars,
-            COALESCE((SELECT SUM(i2.monto) FROM ingresos i2 WHERE i2.proyecto_id = p.id AND i2.moneda = 'USD' ${condI}), 0) AS ingresos_usd,
+            COALESCE((SELECT SUM(i2.monto) FROM ingresos_netos i2 WHERE i2.proyecto_id = p.id AND i2.moneda = 'ARS' ${condI}), 0) AS ingresos_ars,
+            COALESCE((SELECT SUM(i2.monto) FROM ingresos_netos i2 WHERE i2.proyecto_id = p.id AND i2.moneda = 'USD' ${condI}), 0) AS ingresos_usd,
             COALESCE((SELECT SUM(e2.monto) FROM egresos e2 WHERE e2.proyecto_id = p.id AND e2.moneda = 'ARS' AND e2.categoria NOT IN ('dibujantes', 'extraccion_socio') ${condE}), 0) AS egresos_ars,
             COALESCE((SELECT SUM(e2.monto) FROM egresos e2 WHERE e2.proyecto_id = p.id AND e2.moneda = 'USD' AND e2.categoria NOT IN ('dibujantes', 'extraccion_socio') ${condE}), 0) AS egresos_usd,
             COALESCE((SELECT SUM(${costoSQL('h2', 'd2', 'l2')}) FROM horas_dibujantes h2 JOIN dibujantes d2 ON d2.id = h2.dibujante_id ${joinLiqSQL('h2', 'l2')} WHERE h2.proyecto_id = p.id ${condH}), 0) AS costo_horas,
             COALESCE((SELECT SUM(h2.horas) FROM horas_dibujantes h2 WHERE h2.proyecto_id = p.id ${condH}), 0) AS horas_totales,
             COALESCE((
               SELECT SUM(i3.monto * COALESCE(i3.cotizacion_dolar, ${cotizacionActual}))
-              FROM ingresos i3 WHERE i3.proyecto_id = p.id AND i3.moneda = 'USD' ${condI}
+              FROM ingresos_netos i3 WHERE i3.proyecto_id = p.id AND i3.moneda = 'USD' ${condI}
             ), 0) AS ingresos_usd_convertido,
             COALESCE((
               SELECT SUM(e3.monto * COALESCE(e3.cotizacion_dolar, ${cotizacionActual}))
@@ -223,7 +225,7 @@ router.get('/general', async (req, res) => {
             SUM(i.monto) FILTER (WHERE i.moneda='ARS') AS total_ars,
             SUM(i.monto) FILTER (WHERE i.moneda='USD') AS total_usd,
             COUNT(DISTINCT i.proyecto_id) AS proyectos
-     FROM ingresos i JOIN clientes c ON c.id = i.cliente_id
+     FROM ingresos_netos i JOIN clientes c ON c.id = i.cliente_id
      WHERE TRUE ${condI}
      GROUP BY c.id, c.nombre_razon_social ORDER BY total_ars DESC NULLS LAST`
   );
@@ -266,7 +268,7 @@ router.get('/general/csv', async (req, res) => {
     `SELECT i.fecha, 'Ingreso' AS tipo, c.nombre_razon_social AS cliente,
             p.nombre AS proyecto, i.moneda, i.monto, i.tipo AS subtipo,
             i.comprobante, i.descripcion
-     FROM ingresos i JOIN clientes c ON c.id=i.cliente_id
+     FROM ingresos_netos i JOIN clientes c ON c.id=i.cliente_id
      LEFT JOIN proyectos p ON p.id=i.proyecto_id
      WHERE TRUE ${whereI}`
   );
@@ -307,7 +309,7 @@ router.get('/proyecto/:id/pdf', async (req, res) => {
   const { rows: ingresos } = await query(
     `SELECT i.fecha, i.monto, i.moneda, i.tipo, i.descripcion, i.comprobante,
             i.cotizacion_dolar, s.nombre AS socio_nombre, i.es_del_estudio
-     FROM ingresos i LEFT JOIN socios s ON s.id = i.socio_id
+     FROM ingresos_netos i LEFT JOIN socios s ON s.id = i.socio_id
      WHERE i.proyecto_id = $1 ${per.sql('i')} ORDER BY i.fecha ASC`, per.params(id)
   );
 

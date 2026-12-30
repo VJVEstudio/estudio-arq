@@ -313,6 +313,11 @@ export default function MovimientosFinancieros() {
                   <span style={{ fontWeight: 600, color: m._tipo === 'ingreso' ? '#1b5e20' : '#b71c1c' }}>
                     {m._tipo === 'ingreso' ? '+' : '−'} {fmt(m.monto, m.moneda)}
                   </span>
+                  {m._tipo === 'ingreso' && Number(m.iva) > 0 && (
+                    <div style={{ fontSize: 11, color: '#888', maxWidth: 230 }} title={m.iva_manual ? 'IVA cargado a mano' : 'IVA de la factura vinculada; ret. = diferencia entre la factura y lo cobrado'}>
+                      IVA {fmt(m.iva, m.moneda)}{Number(m.retencion) > 0 ? ` · ret. ${fmt(m.retencion, m.moneda)}` : ''} · neto {fmt(Number(m.monto) - Number(m.iva), m.moneda)}
+                    </div>
+                  )}
                 </Celda>
                 <Celda style={{ fontSize: '13px' }}>
                   {m._tipo === 'ingreso' ? <Badge estado={m.tipo} /> : <BadgeCategoria cat={m.categoria} />}

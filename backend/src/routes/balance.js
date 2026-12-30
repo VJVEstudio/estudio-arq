@@ -4,6 +4,8 @@ const auth = require('../middleware/auth');
 
 const router = express.Router();
 router.use(auth.verificar, auth.soloAdmin);
+// IVA de ingresos: columnas y vista ingresos_netos (los reportes cuentan el neto de IVA)
+router.use((req, res, next) => require('../utils/ivaIngresos').asegurarEsquemaIva().then(() => next()).catch(next));
 
 function calcularTransferenciasMinimas(saldos, socios, monedas) {
   const resultado = [];
@@ -79,7 +81,7 @@ router.get('/', async (req, res) => {
     // porque tiene plata que no es 100% suya.
     // Los demás tienen saldo A FAVOR por su parte proporcional.
     const { rows: ingresosSocio } = await query(
-      `SELECT id, monto, moneda, socio_id
+      `SELECT id, monto - COALESCE(iva, 0) AS monto, moneda, socio_id
        FROM ingresos
        WHERE es_del_estudio = FALSE`
     );
@@ -91,7 +93,7 @@ router.get('/', async (req, res) => {
          WHERE ingreso_id = $1`,
         [ingreso.id]
       );
-      // El que cobró debe el monto completo (tiene la plata física)
+      // El que cobró debe el monto completo (tiene la plata física), sin el IVA, que es impuesto
       if (saldos[ingreso.socio_id]) {
         saldos[ingreso.socio_id][ingreso.moneda] -= Number(ingreso.monto);
       }

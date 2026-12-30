@@ -51,7 +51,14 @@ export function FormIngreso({ inicial = {}, clientes, proyectos, socios, onGuard
     comprobante:   inicial.comprobante   || '',
     descripcion:   inicial.descripcion   || '',
     archivo_url:   inicial.archivo_url   || '',
+    // IVA incluido en el depósito: vacío = automático (según la factura con IVA vinculada)
+    iva:           inicial.iva_manual ? String(inicial.iva ?? '') : '',
   });
+  // Con factura vinculada el IVA sale de la factura (entero) y la diferencia con lo cobrado son retenciones
+  const conFactura = Boolean(inicial.iva_con_factura);
+  const ivaAuto = !inicial.iva_manual && conFactura ? Number(inicial.iva) || 0 : 0;
+  const ivaEfectivo = form.iva !== '' ? Number(form.iva) || 0 : ivaAuto;
+  const netoIva = Math.max(0, Number(form.monto || 0) - ivaEfectivo);
   const [errores, setErrores] = useState({});
   const [clienteDetectado, setClienteDetectado] = useState(null);
   const set = (k) => (e) => setForm(p => ({ ...p, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value }));
@@ -66,6 +73,7 @@ export function FormIngreso({ inicial = {}, clientes, proyectos, socios, onGuard
     if (!form.monto || Number(form.monto) <= 0) errs.monto = 'El monto debe ser mayor a 0';
     if (!form.fecha) errs.fecha = 'La fecha es obligatoria';
     if (!form.es_del_estudio && !form.socio_id) errs.socio_id = 'Seleccioná el socio acreedor';
+    if (form.iva !== '' && (Number(form.iva) < 0 || Number(form.iva) > Number(form.monto))) errs.iva = 'El IVA no puede ser mayor que el monto';
     setErrores(errs);
     return Object.keys(errs).length === 0;
   };
@@ -73,7 +81,8 @@ export function FormIngreso({ inicial = {}, clientes, proyectos, socios, onGuard
   const handleSubmit = (e) => {
     e.preventDefault();
     if (!validar()) return;
-    onGuardar({ ...form, monto: Number(form.monto), es_del_estudio: Boolean(form.es_del_estudio), socio_id: form.es_del_estudio ? null : form.socio_id });
+    onGuardar({ ...form, monto: Number(form.monto), es_del_estudio: Boolean(form.es_del_estudio), socio_id: form.es_del_estudio ? null : form.socio_id,
+      iva: form.iva === '' ? '' : Number(form.iva), iva_manual: form.iva !== '' });
   };
 
   // Completa el formulario con lo leído de la factura por OCR.
@@ -140,6 +149,18 @@ export function FormIngreso({ inicial = {}, clientes, proyectos, socios, onGuard
           </Select>
         </Campo>
       </div>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px', alignItems: 'end' }}>
+        <Campo label="IVA incluido en el monto" error={errores.iva}>
+          <Input type="number" step="0.01" min="0" value={form.iva} onChange={set('iva')}
+            placeholder={conFactura ? `según la factura: ${fmt(ivaAuto, form.moneda)}` : 'sin factura vinculada: cargalo a mano'} />
+        </Campo>
+        <p style={{ margin: '0 0 18px', fontSize: '12px', color: '#666', lineHeight: 1.4 }}>
+          {conFactura && form.iva === '' && <>IVA de la factura vinculada{Number(inicial.retencion) > 0 && <> · retenciones (diferencia con la factura): <strong>{fmt(inicial.retencion, form.moneda)}</strong></>}<br /></>}
+          {ivaEfectivo > 0
+            ? <>Neto sin IVA: <strong>{fmt(netoIva, form.moneda)}</strong>. El IVA es impuesto: no se reparte ni cuenta como ingreso.</>
+            : 'Si este pago tiene IVA (factura de Santiago), vinculalo a su factura en Facturas o escribí el IVA acá.'}
+        </p>
+      </div>
       <div style={{ border: '1px solid #d0d0d0', borderRadius: '10px', padding: '16px', marginBottom: '16px' }}>
         <p style={{ margin: '0 0 12px', fontWeight: 500, fontSize: '14px' }}>¿A quién se acredita?</p>
         <div style={{ display: 'flex', gap: '24px', marginBottom: '12px' }}>
@@ -164,12 +185,12 @@ export function FormIngreso({ inicial = {}, clientes, proyectos, socios, onGuard
         )}
         {form.es_del_estudio && form.monto > 0 && socios.length > 0 && (
           <div style={{ marginTop: '12px' }}>
-            <p style={{ margin: '0 0 6px', fontSize: '12px', color: '#666' }}>Vista previa de distribución:</p>
+            <p style={{ margin: '0 0 6px', fontSize: '12px', color: '#666' }}>Vista previa de distribución{ivaEfectivo > 0 ? ' (sobre el neto sin IVA)' : ''}:</p>
             {socios.map(s => (
               <div key={s.id} style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13px', marginBottom: '4px' }}>
                 <span style={{ color: '#666' }}>{s.nombre}</span>
                 <span style={{ fontWeight: 500 }}>
-                  {fmt(Math.round(Number(form.monto) * Number(s.porcentaje_participacion)) / 100, form.moneda)}
+                  {fmt(Math.round(netoIva * Number(s.porcentaje_participacion)) / 100, form.moneda)}
                   <span style={{ color: '#999', fontSize: '12px', marginLeft: '6px' }}>({s.porcentaje_participacion}%)</span>
                 </span>
               </div>
@@ -293,7 +314,10 @@ export default function Ingresos() {
                 <Celda style={{ whiteSpace: 'nowrap', color: '#666', fontSize: '13px' }}>{fmtF(i.fecha)}</Celda>
                 <Celda><span style={{ fontWeight: 500 }}>{i.cliente_nombre}</span></Celda>
                 <Celda style={{ color: '#666', fontSize: '13px' }}>{i.proyecto_nombre || '—'}</Celda>
-                <Celda><span style={{ fontWeight: 600, color: '#1b5e20' }}>{fmt(i.monto, i.moneda)}</span></Celda>
+                <Celda style={{ whiteSpace: 'nowrap' }}>
+                  <span style={{ fontWeight: 600, color: '#1b5e20' }}>{fmt(i.monto, i.moneda)}</span>
+                  {Number(i.iva) > 0 && <div style={{ fontSize: 11, color: '#888' }} title={i.iva_manual ? 'IVA cargado a mano' : 'IVA según la factura vinculada'}>IVA {fmt(i.iva, i.moneda)}{Number(i.retencion) > 0 ? ` · ret. ${fmt(i.retencion, i.moneda)}` : ''} · neto {fmt(Number(i.monto) - Number(i.iva), i.moneda)}</div>}
+                </Celda>
                 <Celda><Badge estado={i.tipo} /></Celda>
                 <Celda style={{ fontSize: '13px', color: '#666' }}>
                   {i.es_del_estudio ? '🏢 Estudio' : i.socio_nombre}
