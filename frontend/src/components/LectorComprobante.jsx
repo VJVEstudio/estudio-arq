@@ -1,9 +1,8 @@
 import { useState, useRef } from 'react';
-import { getAccessToken } from '../lib/api';
+import { enviarForm } from '../lib/api';
 import { Boton } from './ui';
 
 const AZUL = '#1a2744';
-const BASE = import.meta.env.VITE_API_URL || 'http://localhost:4000/api';
 
 const soloDigitos = (s) => String(s || '').replace(/\D/g, '');
 const normalizar = (s) => String(s || '')
@@ -71,17 +70,8 @@ export default function LectorComprobante({ endpoint, archivoUrl, onDatos }) {
     try {
       const formData = new FormData();
       formData.append('archivo', archivo);
-      const resp = await fetch(`${BASE}${endpoint}`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${getAccessToken()}` },
-        body: formData,
-        credentials: 'include',
-      });
-      if (!resp.ok) {
-        const err = await resp.json().catch(() => ({}));
-        throw new Error(err.error || 'Error al leer el comprobante');
-      }
-      onDatos(await resp.json());
+      // Con la sesión renovada si hace falta (el token del momento vence a los 15 min)
+      onDatos(await enviarForm(endpoint, formData));
     } catch (err) {
       setError(err.message);
     } finally {
