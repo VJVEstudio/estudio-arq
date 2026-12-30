@@ -3,9 +3,22 @@ const { query, pool } = require('../db');
 const auth = require('../middleware/auth');
 const { obtenerCotizacionOficial } = require('../utils/cotizacion');
 const { rutaOcr } = require('../utils/ocrUpload');
+const { asegurarEsquemaIva, repartirSobreNeto, recalcularIvaIngresos } = require('../utils/ivaIngresos');
 
 const router = express.Router();
 router.use(auth.verificar, auth.soloAdmin);
+// Columnas de IVA (iva, iva_manual) y separación del IVA de lo ya cargado
+router.use((req, res, next) => asegurarEsquemaIva().then(() => next()).catch(err => {
+  console.error('Error preparando IVA de ingresos:', err);
+  res.status(500).json({ error: 'No se pudo preparar la base de datos' });
+}));
+
+// IVA que manda el formulario: vacío = automático (según la factura vinculada)
+function ivaDelFormulario(body, monto) {
+  if (body.iva === undefined || body.iva === null || body.iva === '') return { iva: 0, manual: false };
+  const iva = Math.max(0, Math.min(Number(body.iva) || 0, Number(monto)));
+  return { iva, manual: body.iva_manual !== false };
+}
 
 router.get('/', async (req, res) => {
   const { proyecto_id, cliente_id, moneda, tipo, socio_id, desde, hasta } = req.query;
@@ -84,6 +97,7 @@ router.get('/:id', async (req, res) => {
 router.post('/', async (req, res) => {
   const { cliente_id, proyecto_id, monto, moneda, tipo,
           es_del_estudio, socio_id, fecha, comprobante, descripcion, archivo_url } = req.body;
+  const { iva, manual } = ivaDelFormulario(req.body, monto);
   if (!cliente_id)          return res.status(400).json({ error: 'cliente_id es obligatorio' });
   if (!monto || monto <= 0) return res.status(400).json({ error: 'El monto debe ser mayor a 0' });
   if (!moneda)              return res.status(400).json({ error: 'La moneda es obligatoria' });
@@ -97,15 +111,18 @@ router.post('/', async (req, res) => {
 const fechaIngreso = fecha || new Date().toISOString().split('T')[0];
     const cotizacion_dolar = moneda === 'USD' ? await obtenerCotizacionOficial(fechaIngreso) : null;    const { rows } = await client.query(
       `INSERT INTO ingresos
-         (cliente_id, proyecto_id, monto, moneda, tipo, es_del_estudio, socio_id, fecha, comprobante, descripcion, cotizacion_dolar, archivo_url)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
+         (cliente_id, proyecto_id, monto, moneda, tipo, es_del_estudio, socio_id, fecha, comprobante, descripcion, cotizacion_dolar, archivo_url, iva, iva_manual)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
       [cliente_id, proyecto_id || null, monto, moneda, tipo,
        es_del_estudio ?? true, es_del_estudio ? null : socio_id,
        fecha || new Date().toISOString().split('T')[0],
-       comprobante || null, descripcion || null, cotizacion_dolar, archivo_url || null]
+       comprobante || null, descripcion || null, cotizacion_dolar, archivo_url || null, iva, manual]
     );
-    await client.query(`SELECT distribuir_ingreso($1)`, [rows[0].id]);
+    // Se reparte entre socios solo el neto de IVA
+    await repartirSobreNeto(rows[0].id, (t, p) => client.query(t, p));
     await client.query('COMMIT');
+    // Sin IVA a mano: se calcula según la factura vinculada (si la hay)
+    if (!manual) await recalcularIvaIngresos([rows[0].id]).catch(err => console.error('IVA del ingreso:', err.message));
     res.status(201).json(rows[0]);
   } catch (err) {
     await client.query('ROLLBACK');
@@ -119,6 +136,7 @@ const fechaIngreso = fecha || new Date().toISOString().split('T')[0];
 router.put('/:id', async (req, res) => {
   const { cliente_id, proyecto_id, monto, moneda, tipo,
           es_del_estudio, socio_id, fecha, comprobante, descripcion, archivo_url } = req.body;
+  const { iva, manual } = ivaDelFormulario(req.body, monto);
   if (!monto || monto <= 0) return res.status(400).json({ error: 'El monto debe ser mayor a 0' });
   if (!es_del_estudio && !socio_id) {
     return res.status(400).json({ error: 'Si no es del estudio, se debe indicar el socio_id' });
@@ -128,16 +146,17 @@ router.put('/:id', async (req, res) => {
     await client.query('BEGIN');
     const { rows } = await client.query(
       `UPDATE ingresos SET cliente_id=$1, proyecto_id=$2, monto=$3, moneda=$4, tipo=$5,
-         es_del_estudio=$6, socio_id=$7, fecha=$8, comprobante=$9, descripcion=$10, archivo_url=$11
+         es_del_estudio=$6, socio_id=$7, fecha=$8, comprobante=$9, descripcion=$10, archivo_url=$11,
+         iva=$13, iva_manual=$14
        WHERE id=$12 RETURNING *`,
       [cliente_id, proyecto_id || null, monto, moneda, tipo,
        es_del_estudio ?? true, es_del_estudio ? null : socio_id,
-       fecha, comprobante || null, descripcion || null, archivo_url || null, req.params.id]
+       fecha, comprobante || null, descripcion || null, archivo_url || null, req.params.id, iva, manual]
     );
     if (!rows[0]) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'Ingreso no encontrado' }); }
-    await client.query(`DELETE FROM ingreso_socios WHERE ingreso_id = $1`, [req.params.id]);
-    await client.query(`SELECT distribuir_ingreso($1)`, [req.params.id]);
+    await repartirSobreNeto(req.params.id, (t, p) => client.query(t, p));
     await client.query('COMMIT');
+    if (!manual) await recalcularIvaIngresos([req.params.id]).catch(err => console.error('IVA del ingreso:', err.message));
     res.json(rows[0]);
   } catch (err) {
     await client.query('ROLLBACK');

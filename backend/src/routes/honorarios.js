@@ -9,6 +9,8 @@ const auth = require('../middleware/auth');
 
 const router = express.Router();
 router.use(auth.verificar, auth.soloAdmin);
+// Al cambiar facturas, cobros o vínculos se recalcula el IVA de los ingresos vinculados
+router.use(require('../utils/ivaIngresos').recalcularDespues);
 
 const envolver = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
