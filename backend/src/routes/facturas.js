@@ -323,14 +323,10 @@ router.get('/resumen', envolver(async (req, res) => {
 }));
 
 // ── Subir una factura con OCR: devuelve los datos leídos y sugerencias ──────────
-router.post('/ocr', upload.single('archivo'), envolver(async (req, res) => {
-  if (!req.file) return res.status(400).json({ error: 'No se recibió ningún archivo' });
-  const { buffer, mimetype, originalname } = req.file;
-  if (!TIPOS_ARCHIVO.includes(mimetype)) return res.status(400).json({ error: 'Formato no soportado (PDF, JPG, PNG o WEBP)' });
-  const [archivo_url, leido] = await Promise.all([
-    subirArchivo(buffer, originalname, mimetype, 'facturas'),
-    leerComprobante(buffer, mimetype).catch(err => { console.error('OCR de factura:', err.message); return {}; }),
-  ]);
+// Interpreta lo leído por OCR como una factura de un socio: socio emisor, cliente, número
+// y si ya está cargada. Lo usan esta ruta y la lectura de facturas al cargar un ingreso.
+async function analizarLeido(leido) {
+  await asegurarEsquema();
   const num = separarNumero(leido.numero_comprobante);
   // Socio por CUIT del emisor (o por nombre)
   const { rows: socios } = await query(`SELECT id, nombre, cuit FROM socios WHERE activo = TRUE`);
@@ -341,20 +337,23 @@ router.post('/ocr', upload.single('archivo'), envolver(async (req, res) => {
   const cliente = clientes.find(c => c.cuit && soloDigitos(c.cuit) && soloDigitos(c.cuit) === soloDigitos(leido.cuit_receptor))
     || clientes.find(c => leido.receptor && normalizar(c.nombre_razon_social) === normalizar(leido.receptor));
   const clase = CLASES[leido.tipo_documento] ? leido.tipo_documento : 'factura';
-  // ¿Ya está cargado? (mismo socio, clase, tipo, punto de venta y número)
+  const tipo = num.tipo_comprobante || (Number(leido.iva) > 0 ? 'A' : 'C');
+  // ¿Ya está cargado? (mismo socio, clase, tipo, punto de venta y número). Sin socio reconocido,
+  // se busca por tipo, punto de venta y número en cualquier socio.
   let duplicada = null;
-  if (socio && num.numero) {
+  if (num.numero) {
     const { rows: [dup] } = await query(
-      `SELECT id FROM facturas WHERE socio_id = $1 AND clase = $2 AND tipo_comprobante = $3 AND punto_venta IS NOT DISTINCT FROM $4 AND numero = $5`,
-      [socio.id, clase, num.tipo_comprobante || (Number(leido.iva) > 0 ? 'A' : 'C'), num.punto_venta, num.numero]);
+      `SELECT id FROM facturas WHERE ($1::int IS NULL OR socio_id = $1) AND clase = $2 AND tipo_comprobante = $3
+         AND punto_venta IS NOT DISTINCT FROM $4 AND numero = $5 LIMIT 1`,
+      [socio?.id || null, clase, tipo, num.punto_venta, num.numero]);
     duplicada = dup?.id || null;
   }
-  res.json({
-    archivo_url, duplicada,
+  return {
+    duplicada,
     datos: {
       clase,
       socio_id: socio?.id || null,
-      tipo_comprobante: num.tipo_comprobante || (Number(leido.iva) > 0 ? 'A' : 'C'),
+      tipo_comprobante: tipo,
       punto_venta: num.punto_venta, numero: num.numero,
       fecha: leido.fecha || null,
       cliente_id: cliente?.id || null, cliente_nombre: leido.receptor || null, cliente_cuit: leido.cuit_receptor || null,
@@ -364,7 +363,18 @@ router.post('/ocr', upload.single('archivo'), envolver(async (req, res) => {
       cotizacion: Number(leido.tipo_cambio) || null,
     },
     emisor_leido: leido.proveedor || null, cuit_emisor_leido: leido.cuit_emisor || null,
-  });
+  };
+}
+
+router.post('/ocr', upload.single('archivo'), envolver(async (req, res) => {
+  if (!req.file) return res.status(400).json({ error: 'No se recibió ningún archivo' });
+  const { buffer, mimetype, originalname } = req.file;
+  if (!TIPOS_ARCHIVO.includes(mimetype)) return res.status(400).json({ error: 'Formato no soportado (PDF, JPG, PNG o WEBP)' });
+  const [archivo_url, leido] = await Promise.all([
+    subirArchivo(buffer, originalname, mimetype, 'facturas'),
+    leerComprobante(buffer, mimetype).catch(err => { console.error('OCR de factura:', err.message); return {}; }),
+  ]);
+  res.json({ archivo_url, ...(await analizarLeido(leido)) });
 }));
 
 // Sugerencias para vincular: renglones de rendiciones de honorarios del socio sin factura
@@ -510,5 +520,46 @@ router.delete('/:id', envolver(async (req, res) => {
   res.status(204).send();
 }));
 
+// Al cargar un ingreso con su factura: vincula la factura ya cargada, o la crea en Facturas
+// (con el archivo leído) y la vincula. Devuelve el id de la factura.
+function prepararFactura(ingreso, f) {
+  const b = { ...f.datos, archivo_url: f.archivo_url || ingreso.archivo_url || null };
+  if (!b.proyecto_id) b.proyecto_id = ingreso.proyecto_id || null;
+  if (!b.cliente_id) b.cliente_id = ingreso.cliente_id || null;
+  if (!b.fecha) b.fecha = ingreso.fecha;
+  // Factura en dólares sin tipo de cambio leído: el oficial del día del ingreso
+  if (b.moneda === 'USD' && !(Number(b.cotizacion) > 0)) b.cotizacion = Number(ingreso.cotizacion_dolar) || null;
+  return datosFactura(b);
+}
+// Antes de guardar el ingreso: ¿la factura a crear tiene lo necesario? (devuelve el error o null)
+function validarFacturaDeIngreso(ingreso, f) {
+  if (!f || f.id || !f.datos) return null;
+  const d = prepararFactura({ ...ingreso, cotizacion_dolar: ingreso.cotizacion_dolar || 1 }, f);
+  return d.error ? `Factura: ${d.error}` : null;
+}
+async function facturaDeIngreso(ingreso, f) {
+  await asegurarEsquema();
+  if (f.id) {
+    await query(`INSERT INTO facturas_ingresos (factura_id, ingreso_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [f.id, ingreso.id]);
+    return f.id;
+  }
+  const d = prepararFactura(ingreso, f);
+  if (d.error) throw Object.assign(new Error(d.error), { status: 400 });
+  try {
+    const { rows: [nueva] } = await query(
+      `INSERT INTO facturas (${COLS.join(', ')}) VALUES (${COLS.map((_, i) => `$${i + 1}`).join(', ')}) RETURNING id`,
+      COLS.map(c => d[c]));
+    await query(`INSERT INTO facturas_ingresos (factura_id, ingreso_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [nueva.id, ingreso.id]);
+    return nueva.id;
+  } catch (err) {
+    const msg = errorDuplicada(err);
+    if (msg) throw Object.assign(new Error(msg), { status: 400 });
+    throw err;
+  }
+}
+
 module.exports = router;
 module.exports.asegurarEsquema = asegurarEsquema;
+module.exports.analizarLeido = analizarLeido;
+module.exports.facturaDeIngreso = facturaDeIngreso;
+module.exports.validarFacturaDeIngreso = validarFacturaDeIngreso;

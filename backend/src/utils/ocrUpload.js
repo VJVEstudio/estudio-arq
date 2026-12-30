@@ -7,7 +7,8 @@ const TIPOS_PERMITIDOS = ['image/jpeg', 'image/png', 'image/webp', 'application/
 
 // Devuelve los middlewares para un endpoint POST que recibe un comprobante,
 // lo sube a Supabase Storage y lo lee con OCR (mismo flujo que rendiciones).
-function rutaOcr(carpeta) {
+// `extra(leido)` (opcional) agrega datos a la respuesta.
+function rutaOcr(carpeta, extra) {
   return [
     upload.single('archivo'),
     async (req, res) => {
@@ -19,7 +20,8 @@ function rutaOcr(carpeta) {
           subirArchivo(buffer, originalname, mimetype, carpeta),
           leerComprobante(buffer, mimetype),
         ]);
-        res.json({ ...datosExtraidos, archivo_url: archivoUrl });
+        const agregado = extra ? await extra(datosExtraidos).catch(err => { console.error('OCR extra:', err.message); return {}; }) : {};
+        res.json({ ...datosExtraidos, ...agregado, archivo_url: archivoUrl });
       } catch (err) {
         console.error('Error procesando OCR:', err);
         res.status(500).json({ error: err.message || 'Error al procesar el comprobante' });

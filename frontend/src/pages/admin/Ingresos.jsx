@@ -55,8 +55,16 @@ export function FormIngreso({ inicial = {}, clientes, proyectos, socios, onGuard
     iva:           inicial.iva_manual ? String(inicial.iva ?? '') : '',
   });
   // Con factura vinculada el IVA sale de la factura (entero) y la diferencia con lo cobrado son retenciones
-  const conFactura = Boolean(inicial.iva_con_factura);
-  const ivaAuto = !inicial.iva_manual && conFactura ? Number(inicial.iva) || 0 : 0;
+  // Factura leída con OCR al cargar este ingreso: { duplicada, datos } (de /ingresos/ocr)
+  const [facturaLeida, setFacturaLeida] = useState(null);
+  const [usarFactura, setUsarFactura] = useState(true);
+  const [socioFactura, setSocioFactura] = useState('');
+  const facturaNueva = facturaLeida && !facturaLeida.duplicada;
+  const facturaAplica = facturaLeida && usarFactura && (facturaLeida.duplicada || socioFactura);
+  const conFactura = Boolean(inicial.iva_con_factura) || Boolean(facturaAplica);
+  // IVA que va a tomar: el de la factura leída (si es de la misma moneda) o el ya calculado
+  const ivaLeido = facturaAplica && facturaLeida.datos?.moneda === form.moneda ? Number(facturaLeida.datos.iva) || 0 : 0;
+  const ivaAuto = !inicial.iva_manual && conFactura ? (facturaAplica ? ivaLeido : Number(inicial.iva) || 0) : 0;
   const ivaEfectivo = form.iva !== '' ? Number(form.iva) || 0 : ivaAuto;
   const netoIva = Math.max(0, Number(form.monto || 0) - ivaEfectivo);
   const [errores, setErrores] = useState({});
@@ -82,12 +90,21 @@ export function FormIngreso({ inicial = {}, clientes, proyectos, socios, onGuard
     e.preventDefault();
     if (!validar()) return;
     onGuardar({ ...form, monto: Number(form.monto), es_del_estudio: Boolean(form.es_del_estudio), socio_id: form.es_del_estudio ? null : form.socio_id,
-      iva: form.iva === '' ? '' : Number(form.iva), iva_manual: form.iva !== '' });
+      iva: form.iva === '' ? '' : Number(form.iva), iva_manual: form.iva !== '',
+      // Vincula la factura leída (o la crea en Facturas) para separar el IVA
+      factura: !facturaAplica ? null
+        : facturaLeida.duplicada ? { id: facturaLeida.duplicada }
+        : { datos: { ...facturaLeida.datos, socio_id: socioFactura }, archivo_url: form.archivo_url } });
   };
 
   // Completa el formulario con lo leído de la factura por OCR.
   // En un ingreso la factura la emite el estudio: el cliente es el receptor.
   const handleDatosOCR = (datos) => {
+    // ¿Es una factura de un socio? (la manda el backend: ya cargada en Facturas o para crearla)
+    const f = datos.factura;
+    if (f && (f.duplicada || f.datos?.socio_id || Number(f.datos?.iva) > 0)) {
+      setFacturaLeida(f); setUsarFactura(true); setSocioFactura(f.datos?.socio_id ? String(f.datos.socio_id) : '');
+    } else setFacturaLeida(null);
     const total = Number(datos.monto_total) || (Number(datos.monto_neto || 0) + Number(datos.iva || 0) + Number(datos.iibb || 0));
     const cliente = buscarCoincidencia(clientes.filter(c => c.activo), { cuit: datos.cuit_receptor, nombre: datos.receptor }, 'nombre_razon_social');
     setClienteDetectado(!cliente && datos.receptor ? { nombre: datos.receptor, cuit: datos.cuit_receptor || '' } : null);
@@ -155,12 +172,35 @@ export function FormIngreso({ inicial = {}, clientes, proyectos, socios, onGuard
             placeholder={conFactura ? `según la factura: ${fmt(ivaAuto, form.moneda)}` : 'sin factura vinculada: cargalo a mano'} />
         </Campo>
         <p style={{ margin: '0 0 18px', fontSize: '12px', color: '#666', lineHeight: 1.4 }}>
-          {conFactura && form.iva === '' && <>IVA de la factura vinculada{Number(inicial.retencion) > 0 && <> · retenciones (diferencia con la factura): <strong>{fmt(inicial.retencion, form.moneda)}</strong></>}<br /></>}
+          {conFactura && form.iva === '' && <>IVA de la factura{facturaAplica ? '' : ' vinculada'}{Number(inicial.retencion) > 0 && <> · retenciones (diferencia con la factura): <strong>{fmt(inicial.retencion, form.moneda)}</strong></>}<br /></>}
           {ivaEfectivo > 0
             ? <>Neto sin IVA: <strong>{fmt(netoIva, form.moneda)}</strong>. El IVA es impuesto: no se reparte ni cuenta como ingreso.</>
             : 'Si este pago tiene IVA (factura de Santiago), vinculalo a su factura en Facturas o escribí el IVA acá.'}
         </p>
       </div>
+      {facturaLeida && (
+        <div style={{ background: '#f4f7ff', border: '1px solid #c7d2fe', borderRadius: 10, padding: '10px 14px', marginBottom: 16, fontSize: 13 }}>
+          <label style={{ display: 'flex', gap: 8, alignItems: 'center', cursor: 'pointer' }}>
+            <input type="checkbox" checked={usarFactura} onChange={e => setUsarFactura(e.target.checked)} />
+            <span>
+              {facturaLeida.duplicada
+                ? <>Vincular con la factura <strong>{facturaLeida.datos.tipo_comprobante} {String(facturaLeida.datos.punto_venta || 0).padStart(4, '0')}-{String(facturaLeida.datos.numero || 0).padStart(8, '0')}</strong>, que ya está en Facturas</>
+                : <>Guardar también esta factura en <strong>Facturas</strong> y vincularla</>}
+              {Number(facturaLeida.datos.iva) > 0 && <> · IVA {fmt(facturaLeida.datos.iva, facturaLeida.datos.moneda)} de {fmt(facturaLeida.datos.total, facturaLeida.datos.moneda)}</>}
+            </span>
+          </label>
+          {usarFactura && facturaNueva && (
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 8, marginLeft: 24 }}>
+              <span style={{ color: '#555' }}>Emitida por</span>
+              <Select value={socioFactura} onChange={e => setSocioFactura(e.target.value)} style={{ width: 240, padding: '4px 8px', fontSize: 13 }}>
+                <option value="">Elegí el socio…</option>
+                {socios.map(s => <option key={s.id} value={s.id}>{s.nombre}</option>)}
+              </Select>
+              {!socioFactura && <span style={{ color: '#b71c1c', fontSize: 12 }}>no reconocí al emisor</span>}
+            </div>
+          )}
+        </div>
+      )}
       <div style={{ border: '1px solid #d0d0d0', borderRadius: '10px', padding: '16px', marginBottom: '16px' }}>
         <p style={{ margin: '0 0 12px', fontWeight: 500, fontSize: '14px' }}>¿A quién se acredita?</p>
         <div style={{ display: 'flex', gap: '24px', marginBottom: '12px' }}>

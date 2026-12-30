@@ -53,7 +53,15 @@ router.get('/', async (req, res) => {
 });
 
 // Lee una factura con OCR y la sube a Storage (no crea el ingreso)
-router.post('/ocr', ...rutaOcr('ingresos'));
+// También dice si es una factura de un socio: si ya está en Facturas o si se puede crear ahí
+router.post('/ocr', ...rutaOcr('ingresos', async (leido) => ({ factura: await require('./facturas').analizarLeido(leido) })));
+
+// Después de guardar el ingreso: vincula su factura (existente o nueva en Facturas) y calcula el IVA
+async function vincularFactura(ingreso, factura) {
+  if (!factura || (!factura.id && !factura.datos)) return null;
+  await require('./facturas').facturaDeIngreso(ingreso, factura);
+  return null;
+}
 
 router.get('/resumen', async (req, res) => {
   const { desde, hasta } = req.query;
@@ -98,6 +106,8 @@ router.post('/', async (req, res) => {
   const { cliente_id, proyecto_id, monto, moneda, tipo,
           es_del_estudio, socio_id, fecha, comprobante, descripcion, archivo_url } = req.body;
   const { iva, manual } = ivaDelFormulario(req.body, monto);
+  const errFactura = require('./facturas').validarFacturaDeIngreso({ fecha, proyecto_id, cliente_id }, req.body.factura);
+  if (errFactura) return res.status(400).json({ error: errFactura });
   if (!cliente_id)          return res.status(400).json({ error: 'cliente_id es obligatorio' });
   if (!monto || monto <= 0) return res.status(400).json({ error: 'El monto debe ser mayor a 0' });
   if (!moneda)              return res.status(400).json({ error: 'La moneda es obligatoria' });
@@ -121,9 +131,12 @@ const fechaIngreso = fecha || new Date().toISOString().split('T')[0];
     // Se reparte entre socios solo el neto de IVA
     await repartirSobreNeto(rows[0].id, (t, p) => client.query(t, p));
     await client.query('COMMIT');
+    let avisoFactura = null;
+    try { await vincularFactura(rows[0], req.body.factura); }
+    catch (err) { avisoFactura = `El ingreso se guardó, pero la factura no: ${err.message}`; }
     // Sin IVA a mano: se calcula según la factura vinculada (si la hay)
     if (!manual) await recalcularIvaIngresos([rows[0].id]).catch(err => console.error('IVA del ingreso:', err.message));
-    res.status(201).json(rows[0]);
+    res.status(201).json({ ...rows[0], aviso_factura: avisoFactura });
   } catch (err) {
     await client.query('ROLLBACK');
     console.error('Error creando ingreso:', err);
@@ -137,6 +150,8 @@ router.put('/:id', async (req, res) => {
   const { cliente_id, proyecto_id, monto, moneda, tipo,
           es_del_estudio, socio_id, fecha, comprobante, descripcion, archivo_url } = req.body;
   const { iva, manual } = ivaDelFormulario(req.body, monto);
+  const errFactura = require('./facturas').validarFacturaDeIngreso({ fecha, proyecto_id, cliente_id }, req.body.factura);
+  if (errFactura) return res.status(400).json({ error: errFactura });
   if (!monto || monto <= 0) return res.status(400).json({ error: 'El monto debe ser mayor a 0' });
   if (!es_del_estudio && !socio_id) {
     return res.status(400).json({ error: 'Si no es del estudio, se debe indicar el socio_id' });
@@ -156,8 +171,11 @@ router.put('/:id', async (req, res) => {
     if (!rows[0]) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'Ingreso no encontrado' }); }
     await repartirSobreNeto(req.params.id, (t, p) => client.query(t, p));
     await client.query('COMMIT');
+    let avisoFactura = null;
+    try { await vincularFactura(rows[0], req.body.factura); }
+    catch (err) { avisoFactura = `El ingreso se guardó, pero la factura no: ${err.message}`; }
     if (!manual) await recalcularIvaIngresos([req.params.id]).catch(err => console.error('IVA del ingreso:', err.message));
-    res.json(rows[0]);
+    res.json({ ...rows[0], aviso_factura: avisoFactura });
   } catch (err) {
     await client.query('ROLLBACK');
     res.status(500).json({ error: 'Error al actualizar el ingreso' });
