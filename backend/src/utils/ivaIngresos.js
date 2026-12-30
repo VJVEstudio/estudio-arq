@@ -4,11 +4,10 @@
 // `iva` la parte del depósito que es IVA; lo que se reparte entre socios, el Balance y los
 // reportes usan el neto (monto − iva).
 //
-// Cálculo (criterio de Salvador, 30/12/2026): las retenciones nunca vienen informadas; salen
-// de la diferencia entre la factura y lo depositado.
-//  - Factura cobrada completa: su IVA entero se descuenta de lo cobrado (repartido entre sus
-//    pagos según el monto de cada uno). Lo que falta para llegar al total es retención y sale del neto.
-//  - Factura con pagos parciales: cada pago lleva la proporción IVA/total de la factura.
+// Cálculo (criterio de Salvador, 30/12/2026):
+//  - Solo para ingresos vinculados a una factura subida en Facturas (sin factura, no se calcula).
+//  - Se toma el IVA entero de la factura, repartido entre sus pagos según el monto de cada uno.
+//    Las retenciones nunca vienen informadas: lo que falta para llegar al total sale del neto.
 // Con `iva_manual` el IVA lo cargó Salvador a mano y no se recalcula.
 const { query } = require('../db');
 
@@ -112,12 +111,10 @@ async function recalcularIvaIngresos(ingresoIds, q = query) {
       if (!ivaNuevo.has(String(p.id))) continue;
       // IVA e importe de la factura en la moneda del pago
       const factor = f.moneda === p.moneda ? 1 : (f.moneda === 'USD' && p.moneda === 'ARS' && f.cotizacion ? f.cotizacion : null);
-      let iva;
-      if (factor != null && (f.completa || cobrado >= f.total * factor - 0.5) && cobrado > 0) {
-        iva = f.iva * factor * p.monto / cobrado;   // cobrada: el IVA entero, repartido entre sus pagos
-      } else {
-        iva = p.monto * f.iva / f.total;            // parcial: proporción IVA/total
-      }
+      // Por defecto se toma el IVA entero de la factura (criterio de Salvador), repartido entre
+      // sus pagos según el monto de cada uno. Se puede corregir a mano en el ingreso.
+      // (si la factura está en otra moneda sin tipo de cambio, se usa la proporción IVA/total)
+      const iva = factor == null ? p.monto * f.iva / f.total : (cobrado > 0 ? f.iva * factor * p.monto / cobrado : 0);
       ivaNuevo.set(String(p.id), ivaNuevo.get(String(p.id)) + iva);
     }
   }

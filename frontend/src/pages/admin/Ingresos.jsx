@@ -155,7 +155,7 @@ export function FormIngreso({ inicial = {}, clientes, proyectos, socios, onGuard
         <p style={{ margin: '0 0 18px', fontSize: '12px', color: '#666', lineHeight: 1.4 }}>
           {ivaEfectivo > 0
             ? <>Neto sin IVA: <strong>{fmt(netoIva, form.moneda)}</strong>. El IVA es impuesto: no se reparte ni cuenta como ingreso.</>
-            : 'Facturas de Santiago (RI): el IVA se separa solo al vincular el pago con su factura. Podés escribirlo a mano.'}
+            : 'Facturas de Santiago (RI): al vincular el pago con su factura subida se toma su IVA entero. Podés escribirlo a mano.'}
         </p>
       </div>
       <div style={{ border: '1px solid #d0d0d0', borderRadius: '10px', padding: '16px', marginBottom: '16px' }}>
