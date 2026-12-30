@@ -42,7 +42,7 @@ function asegurarEsquemaIva() {
   return esquemaListo;
 }
 
-// Facturas (o renglones de rendición de honorarios) con IVA vinculadas a los ingresos.
+// Facturas con IVA (subidas en Facturas) vinculadas a los ingresos, directamente o por un pago de honorarios.
 // Devuelve una lista de { clave, ingreso_id, iva, total, moneda, cotizacion, completa }
 async function vinculosConIva(q, ingresoIds) {
   const filtro = ingresoIds ? `AND x.ingreso_id::text = ANY($1::text[])` : '';
@@ -58,24 +58,22 @@ async function vinculosConIva(q, ingresoIds) {
        WHERE f.iva > 0 AND f.total > 0 AND COALESCE(f.clase, 'factura') <> 'nota_credito' ${filtro}`, params);
     vinculos.push(...rows);
   }
-  if (cobros) {
-    // Pago de honorarios vinculado a un ingreso: la factura del renglón (o el renglón mismo si no tiene factura subida)
+  if (cobros && facturas) {
+    // Pago de honorarios vinculado a un ingreso: solo si el renglón tiene su factura subida
+    // (sin la factura no se calcula, para no inventar el IVA; criterio de Salvador)
     const { rows } = await q(
-      `SELECT 'l' || l.id AS clave, x.ingreso_id,
-              ${facturas ? `COALESCE(f.iva, l.monto_iva)` : 'l.monto_iva'}::float AS iva,
-              ${facturas ? `COALESCE(f.total, l.monto_total)` : 'l.monto_total'}::float AS total,
-              ${facturas ? `COALESCE(f.moneda, 'ARS')` : `'ARS'`} AS moneda,
-              ${facturas ? 'f.cotizacion' : 'NULL'}::float AS cotizacion,
-              (COALESCE(l.cobro_completo, FALSE) ${facturas ? 'OR COALESCE(f.pagada_manual, FALSE)' : ''}) AS completa
+      `SELECT 'f' || f.id AS clave, x.ingreso_id, f.iva::float AS iva, f.total::float AS total, f.moneda, f.cotizacion::float AS cotizacion,
+              (COALESCE(l.cobro_completo, FALSE) OR COALESCE(f.pagada_manual, FALSE)) AS completa
        FROM hon_cobros x
        JOIN rendicion_honorarios_socios l ON l.id = x.linea_id
-       ${facturas ? 'LEFT JOIN facturas f ON f.linea_id = l.id' : ''}
-       WHERE x.ingreso_id IS NOT NULL
-         AND ${facturas ? 'COALESCE(f.iva, l.monto_iva)' : 'l.monto_iva'} > 0 ${filtro}`, params);
+       JOIN facturas f ON f.linea_id = l.id
+       WHERE x.ingreso_id IS NOT NULL AND f.iva > 0 AND f.total > 0
+         AND COALESCE(f.clase, 'factura') <> 'nota_credito' ${filtro}`, params);
     // Si el mismo ingreso está vinculado a la misma factura por los dos caminos, cuenta una vez
     for (const v of rows) {
-      const ya = vinculos.some(o => String(o.ingreso_id) === String(v.ingreso_id) && Math.abs(o.total - v.total) < 0.01 && Math.abs(o.iva - v.iva) < 0.01);
-      if (!ya) vinculos.push(v);
+      const i = vinculos.findIndex(o => o.clave === v.clave && String(o.ingreso_id) === String(v.ingreso_id));
+      if (i < 0) vinculos.push(v);
+      else vinculos[i].completa = vinculos[i].completa || v.completa;
     }
   }
   return vinculos;
