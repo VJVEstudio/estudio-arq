@@ -7,7 +7,9 @@
 // Cálculo (criterio de Salvador, 30/12/2026):
 //  - Solo para ingresos vinculados a una factura subida en Facturas (sin factura, no se calcula).
 //  - Se toma el IVA entero de la factura, repartido entre sus pagos según el monto de cada uno.
-//    Las retenciones nunca vienen informadas: lo que falta para llegar al total sale del neto.
+//    Las retenciones nunca vienen informadas: son la diferencia entre la factura y lo cobrado
+//    (se guarda en `retencion`) y salen del neto.
+//  - Sin factura, el IVA lo carga Salvador a mano en el ingreso.
 // Con `iva_manual` el IVA lo cargó Salvador a mano y no se recalcula.
 const { query } = require('../db');
 
@@ -21,6 +23,9 @@ function asegurarEsquemaIva() {
       await query(`
         ALTER TABLE ingresos ADD COLUMN IF NOT EXISTS iva NUMERIC(14,2) NOT NULL DEFAULT 0;
         ALTER TABLE ingresos ADD COLUMN IF NOT EXISTS iva_manual BOOLEAN NOT NULL DEFAULT FALSE;
+        -- Con factura vinculada: diferencia entre la factura y lo cobrado (retenciones) y marca de origen
+        ALTER TABLE ingresos ADD COLUMN IF NOT EXISTS retencion NUMERIC(14,2) NOT NULL DEFAULT 0;
+        ALTER TABLE ingresos ADD COLUMN IF NOT EXISTS iva_con_factura BOOLEAN NOT NULL DEFAULT FALSE;
       `);
       // Vista con el monto neto de IVA, para los reportes: mismas columnas que ingresos,
       // pero `monto` es el neto y `monto_cobrado` lo depositado.
@@ -95,10 +100,13 @@ async function recalcularIvaIngresos(ingresoIds, q = query) {
   }
   if (!idsIngresos.length) return;
   const { rows: ingresos } = await q(
-    `SELECT id, monto::float AS monto, moneda, iva::float AS iva, iva_manual FROM ingresos WHERE id::text = ANY($1::text[])`, [idsIngresos]);
+    `SELECT id, monto::float AS monto, moneda, iva::float AS iva, iva_manual, retencion::float AS retencion, iva_con_factura
+     FROM ingresos WHERE id::text = ANY($1::text[])`, [idsIngresos]);
   const porId = new Map(ingresos.map(i => [String(i.id), i]));
 
   const ivaNuevo = new Map(ingresos.filter(i => !i.iva_manual).map(i => [String(i.id), 0]));
+  const retNueva = new Map(ingresos.map(i => [String(i.id), 0]));
+  const conFactura = new Set();
   const porFactura = new Map();
   for (const v of todos) {
     if (!porFactura.has(v.clave)) porFactura.set(v.clave, { ...v, pagos: [] });
@@ -116,11 +124,23 @@ async function recalcularIvaIngresos(ingresoIds, q = query) {
       // (si la factura está en otra moneda sin tipo de cambio, se usa la proporción IVA/total)
       const iva = factor == null ? p.monto * f.iva / f.total : (cobrado > 0 ? f.iva * factor * p.monto / cobrado : 0);
       ivaNuevo.set(String(p.id), ivaNuevo.get(String(p.id)) + iva);
+      // Retenciones: lo que falta para llegar al total de la factura, repartido entre sus pagos
+      if (factor != null && cobrado > 0) {
+        const dif = f.total * factor - cobrado;
+        if (dif > 0.5) retNueva.set(String(p.id), retNueva.get(String(p.id)) + dif * p.monto / cobrado);
+      }
+      conFactura.add(String(p.id));
     }
   }
-  for (const [id, iva] of ivaNuevo) {
-    const ing = porId.get(id);
-    const valor = r2(Math.min(iva, ing.monto));
+  for (const ing of ingresos) {
+    const id = String(ing.id);
+    const ret = r2(retNueva.get(id) || 0);
+    const conF = conFactura.has(id);
+    if (Math.abs(ret - Number(ing.retencion || 0)) >= 0.005 || conF !== ing.iva_con_factura) {
+      await q(`UPDATE ingresos SET retencion = $1, iva_con_factura = $2 WHERE id::text = $3`, [ret, conF, id]);
+    }
+    if (!ivaNuevo.has(id)) continue;
+    const valor = r2(Math.min(ivaNuevo.get(id), ing.monto));
     if (Math.abs(valor - Number(ing.iva || 0)) < 0.005) continue;
     await q(`UPDATE ingresos SET iva = $1 WHERE id::text = $2`, [valor, id]);
     await repartirSobreNeto(id, q);

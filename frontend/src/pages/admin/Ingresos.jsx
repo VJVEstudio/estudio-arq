@@ -54,7 +54,9 @@ export function FormIngreso({ inicial = {}, clientes, proyectos, socios, onGuard
     // IVA incluido en el depósito: vacío = automático (según la factura con IVA vinculada)
     iva:           inicial.iva_manual ? String(inicial.iva ?? '') : '',
   });
-  const ivaAuto = !inicial.iva_manual && Number(inicial.iva) > 0 ? Number(inicial.iva) : 0;
+  // Con factura vinculada el IVA sale de la factura (entero) y la diferencia con lo cobrado son retenciones
+  const conFactura = Boolean(inicial.iva_con_factura);
+  const ivaAuto = !inicial.iva_manual && conFactura ? Number(inicial.iva) || 0 : 0;
   const ivaEfectivo = form.iva !== '' ? Number(form.iva) || 0 : ivaAuto;
   const netoIva = Math.max(0, Number(form.monto || 0) - ivaEfectivo);
   const [errores, setErrores] = useState({});
@@ -150,12 +152,13 @@ export function FormIngreso({ inicial = {}, clientes, proyectos, socios, onGuard
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px', alignItems: 'end' }}>
         <Campo label="IVA incluido en el monto" error={errores.iva}>
           <Input type="number" step="0.01" min="0" value={form.iva} onChange={set('iva')}
-            placeholder={ivaAuto ? `automático: ${fmt(ivaAuto, form.moneda)}` : 'automático (si la factura tiene IVA)'} />
+            placeholder={conFactura ? `según la factura: ${fmt(ivaAuto, form.moneda)}` : 'sin factura vinculada: cargalo a mano'} />
         </Campo>
         <p style={{ margin: '0 0 18px', fontSize: '12px', color: '#666', lineHeight: 1.4 }}>
+          {conFactura && form.iva === '' && <>IVA de la factura vinculada{Number(inicial.retencion) > 0 && <> · retenciones (diferencia con la factura): <strong>{fmt(inicial.retencion, form.moneda)}</strong></>}<br /></>}
           {ivaEfectivo > 0
             ? <>Neto sin IVA: <strong>{fmt(netoIva, form.moneda)}</strong>. El IVA es impuesto: no se reparte ni cuenta como ingreso.</>
-            : 'Facturas de Santiago (RI): al vincular el pago con su factura subida se toma su IVA entero. Podés escribirlo a mano.'}
+            : 'Si este pago tiene IVA (factura de Santiago), vinculalo a su factura en Facturas o escribí el IVA acá.'}
         </p>
       </div>
       <div style={{ border: '1px solid #d0d0d0', borderRadius: '10px', padding: '16px', marginBottom: '16px' }}>
@@ -313,7 +316,7 @@ export default function Ingresos() {
                 <Celda style={{ color: '#666', fontSize: '13px' }}>{i.proyecto_nombre || '—'}</Celda>
                 <Celda style={{ whiteSpace: 'nowrap' }}>
                   <span style={{ fontWeight: 600, color: '#1b5e20' }}>{fmt(i.monto, i.moneda)}</span>
-                  {Number(i.iva) > 0 && <div style={{ fontSize: 11, color: '#888' }} title={i.iva_manual ? 'IVA cargado a mano' : 'IVA según la factura vinculada'}>IVA {fmt(i.iva, i.moneda)} · neto {fmt(Number(i.monto) - Number(i.iva), i.moneda)}</div>}
+                  {Number(i.iva) > 0 && <div style={{ fontSize: 11, color: '#888' }} title={i.iva_manual ? 'IVA cargado a mano' : 'IVA según la factura vinculada'}>IVA {fmt(i.iva, i.moneda)}{Number(i.retencion) > 0 ? ` · ret. ${fmt(i.retencion, i.moneda)}` : ''} · neto {fmt(Number(i.monto) - Number(i.iva), i.moneda)}</div>}
                 </Celda>
                 <Celda><Badge estado={i.tipo} /></Celda>
                 <Celda style={{ fontSize: '13px', color: '#666' }}>
